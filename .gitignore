@@ -1,0 +1,10 @@
+.env
+.venv/
+.idea/
+__pycache__/
+*.py[cod]
+logs/airflow/*
+data/landing/**
+!data/landing/gem/.gitkeep
+data/storage/**
+data/landing/gem/uploads/**

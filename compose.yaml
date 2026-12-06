@@ -1,0 +1,168 @@
+name: ${COMPOSE_PROJECT_NAME:-energy-data-lake}
+
+services:
+  postgres:
+    image: postgres:16.6-bookworm
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: airflow
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U airflow -d airflow"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  spark-master:
+    image: apache/spark:3.5.4-scala2.12-java17-python3-ubuntu
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.master.Master", "--host", "spark-master", "--port", "7077", "--webui-port", "8081"]
+    ports:
+      - "8081:8081"
+    expose:
+      - "7077"
+    restart: unless-stopped
+
+  storage-init:
+    image: busybox:1.36.1
+    command: ["sh", "-c", "mkdir -p /storage/raw /storage/delta /storage/exports /storage/spark-tmp && chmod -R 0777 /storage"]
+    volumes:
+      - storage-data:/storage
+    restart: "no"
+
+  spark-worker:
+    image: apache/spark:3.5.4-scala2.12-java17-python3-ubuntu
+    group_add:
+      - "0"
+    command: ["/bin/bash", "-c", "umask 0002; exec /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker --host spark-worker --webui-port 8082 --cores 2 --memory 2g spark://spark-master:7077"]
+    depends_on:
+      spark-master:
+        condition: service_started
+      storage-init:
+        condition: service_completed_successfully
+    environment:
+      SPARK_WORKER_CORES: 2
+      SPARK_WORKER_MEMORY: 2G
+      PYSPARK_PYTHON: python3
+    volumes:
+      - storage-data:/opt/energy/storage
+    restart: unless-stopped
+
+  airflow-init:
+    build:
+      context: .
+      dockerfile: Dockerfile.airflow
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        set -e
+        airflow db migrate
+        if ! airflow users list --output json | grep -q "$$AIRFLOW_ADMIN_USERNAME"; then
+          airflow users create --username "$$AIRFLOW_ADMIN_USERNAME" --password "$$AIRFLOW_ADMIN_PASSWORD" --firstname Energy --lastname Admin --role Admin --email admin@localhost
+        fi
+        python /opt/energy/src/catalog.py init
+    environment: &airflow-env
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__API__AUTH_BACKENDS: airflow.api.auth.backend.basic_auth
+      AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:?Set AIRFLOW_FERNET_KEY in .env}
+      AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_WEBSERVER_SECRET_KEY:?Set AIRFLOW_WEBSERVER_SECRET_KEY in .env}
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:${POSTGRES_PASSWORD}@postgres:5432/airflow
+      AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+      AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "false"
+      AIRFLOW_ADMIN_USERNAME: ${AIRFLOW_ADMIN_USERNAME:?Set AIRFLOW_ADMIN_USERNAME in .env}
+      AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?Set AIRFLOW_ADMIN_PASSWORD in .env}
+      AIRFLOW_CONN_SPARK_DEFAULT: spark://spark%3A%2F%2Fspark-master%3A7077?deploy-mode=client&spark-binary=spark-submit
+      CATALOG_DATABASE_URL: postgresql://airflow:${POSTGRES_PASSWORD}@postgres:5432/airflow
+      AIRFLOW_API_URL: http://airflow-webserver:8080
+      JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
+      PYSPARK_PYTHON: python3
+      PYSPARK_DRIVER_PYTHON: python3
+      PYTHONPATH: /opt/energy/src
+      AIRFLOW_UID: ${AIRFLOW_UID:-50000}
+    volumes: &airflow-volumes
+      - ./dags:/opt/airflow/dags
+      - ./logs/airflow:/opt/airflow/logs
+      - ./plugins:/opt/airflow/plugins
+      - ./src:/opt/energy/src:ro
+      - ./data/landing/gem/gem-data:/opt/energy/data/landing/gem/gem-data:ro
+      - ./data/landing/gem/uploads:/opt/energy/data/landing/gem/uploads:ro
+      - storage-data:/opt/energy/storage
+    depends_on:
+      postgres:
+        condition: service_healthy
+      storage-init:
+        condition: service_completed_successfully
+    restart: "no"
+
+  airflow-webserver:
+    build:
+      context: .
+      dockerfile: Dockerfile.airflow
+    command: webserver
+    ports:
+      - "8080:8080"
+    environment: *airflow-env
+    volumes: *airflow-volumes
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    restart: unless-stopped
+
+  airflow-scheduler:
+    build:
+      context: .
+      dockerfile: Dockerfile.airflow
+    command: ["bash", "-c", "umask 0002; exec airflow scheduler"]
+    environment: *airflow-env
+    volumes: *airflow-volumes
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+      spark-master:
+        condition: service_started
+      spark-worker:
+        condition: service_started
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    environment:
+      CATALOG_DATABASE_URL: postgresql://airflow:${POSTGRES_PASSWORD}@postgres:5432/airflow
+      AIRFLOW_API_URL: http://airflow-webserver:8080
+      AIRFLOW_ADMIN_USERNAME: ${AIRFLOW_ADMIN_USERNAME}
+      AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD}
+      GEM_DATASET_FILE: Global-Coal-Plant-Tracker-July-2026.xlsx
+      PYTHONUNBUFFERED: "1"
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./src:/opt/energy/src:ro
+      - ./data/landing/gem/gem-data:/opt/energy/data/landing/gem/gem-data:ro
+      - ./data/landing/gem/uploads:/opt/energy/data/landing/gem/uploads:rw
+      - storage-data:/opt/energy/storage:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      airflow-webserver:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      interval: 20s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+  storage-data:

@@ -1,0 +1,8 @@
+FROM python:3.12-slim-bookworm
+WORKDIR /opt/energy
+COPY requirements.api.txt /opt/energy/requirements.api.txt
+RUN pip install --no-cache-dir -r /opt/energy/requirements.api.txt
+COPY src /opt/energy/src
+ENV PYTHONPATH=/opt/energy/src
+EXPOSE 8000
+CMD ["uvicorn", "api:app", "--host", "0.0.0.0", "--port", "8000"]
