@@ -221,6 +221,77 @@ def record_gold_product(run_id, product_code, display_name, table_name, delta_pa
         )
 
 
+def previous_snapshot(run_id, slug):
+    with connection() as conn, conn.cursor() as cur:
+        cur.execute("""SELECT s.snapshot FROM catalog.schema_snapshots s
+                       JOIN catalog.ingestion_runs r USING(run_id)
+                       WHERE s.tracker_slug=%s AND r.status='succeeded' AND s.run_id<>%s
+                       ORDER BY r.finished_at DESC NULLS LAST LIMIT 1""", (slug, run_id))
+        row = cur.fetchone()
+    return row[0] if row else None
+
+
+def record_workbook_metadata(run_id, model):
+    """Store what the workbook says about itself and check it against the previous release."""
+    from gem_workbook import schema_drift, schema_snapshot
+
+    snapshot = schema_snapshot(model)
+    previous = previous_snapshot(run_id, model.tracker_slug)
+    with connection() as conn, conn.cursor() as cur:
+        cur.execute("""INSERT INTO catalog.workbook_info(run_id,tracker_slug,release_hint,title,citation,license,contact)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(run_id) DO NOTHING""",
+                    (run_id, model.tracker_slug, model.release_hint, model.info.get("title"),
+                     model.info.get("citation"), model.info.get("license"), model.info.get("contact")))
+        cur.execute("""INSERT INTO catalog.schema_snapshots(run_id,tracker_slug,snapshot) VALUES (%s,%s,%s)
+                       ON CONFLICT(run_id) DO UPDATE SET snapshot=EXCLUDED.snapshot""",
+                    (run_id, model.tracker_slug, Json(snapshot)))
+        for entry in model.entries:
+            if entry.entry_type == "field":
+                cur.execute("""INSERT INTO catalog.field_definitions
+                               (run_id,sheet_name,column_name,definition,units,notes,inherited_from,source_sheet,source_row)
+                               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                               ON CONFLICT(run_id,sheet_name,column_name) DO NOTHING""",
+                            (run_id, entry.data_sheet, entry.name, entry.definition, entry.units, entry.notes,
+                             entry.inherited_from or None, entry.source_sheet, entry.source_row))
+            elif entry.entry_type == "value":
+                cur.execute("""INSERT INTO catalog.value_definitions
+                               (run_id,parent_field,value,definition,source_sheet,source_row)
+                               VALUES (%s,%s,%s,%s,%s,%s)""",
+                            (run_id, entry.parent_field, entry.name, entry.definition,
+                             entry.source_sheet, entry.source_row))
+
+    coverage = model.coverage()
+    columns = sum(v["columns"] for v in coverage.values())
+    defined = sum(v["defined"] for v in coverage.values())
+    missing = {sheet: v["missing"][:50] for sheet, v in coverage.items() if v["missing"]}
+    # A column the workbook's own documentation does not describe is a finding about the source, not an error.
+    record_quality(run_id, "dictionary_coverage", "passed" if defined == columns else "warning",
+                   f"{defined}/{columns}", {"undefined_columns": missing})
+    if previous is None:
+        record_quality(run_id, "schema_drift", "passed", "first release seen for this tracker",
+                       {"tracker": model.tracker_slug})
+    else:
+        findings = schema_drift(snapshot, previous)
+        record_quality(run_id, "schema_drift", "warning" if findings else "passed",
+                       f"{len(findings)} change(s) against the previous release",
+                       {"tracker": model.tracker_slug, "findings": findings})
+
+
+def queue_translations(model, sheets):
+    """Put definitions and local-language names into the translation queue. Never fails the load."""
+    try:
+        from translation import PgStore, collect_translatable, enqueue_for_translation
+
+        names = set()
+        for sheet in sheets:
+            names |= collect_translatable(sheet["columns"], sheet["original_headers"], sheet["records"])
+        definitions = [text for entry in model.entries for text in (entry.definition, entry.notes) if text]
+        return enqueue_for_translation(PgStore(), definitions, names)
+    except Exception as exc:  # translation is an addition to the load, not a condition of it
+        print(f"WARNING: translation queue was not updated: {exc}")
+        return 0
+
+
 def delta_layer(spark, frame, layer, digest, dataset_slug, sheet_slug):
     path = STORAGE / "delta" / PIPELINE_VERSION / layer / "gem" / dataset_slug / f"sha256-{digest}" / sheet_slug
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -256,12 +327,17 @@ def export_csv(frame, path):
             writer.writerow(["" if value is None else value for value in row])
 
 
-def read_sheet(worksheet):
-    # Pick the densest row among the first 25 rows to tolerate title and note rows.
-    preview = list(worksheet.iter_rows(min_row=1, max_row=min(25, worksheet.max_row or 1), values_only=True))
-    candidates = [(sum(value is not None and str(value).strip() != "" for value in row), idx, row)
-                  for idx, row in enumerate(preview, start=1)]
-    nonempty, header_row, header = max(candidates, key=lambda item: (item[0], -item[1]), default=(0, 1, ()))
+def read_sheet(worksheet, header_row=None):
+    """Rows of one data sheet. `header_row` comes from gem_workbook; without it the header is guessed."""
+    if header_row:
+        header = next(worksheet.iter_rows(min_row=header_row, max_row=header_row, values_only=True), ())
+        nonempty = sum(value is not None and str(value).strip() != "" for value in header)
+    else:
+        # Fallback: the densest row among the first 25 rows.
+        preview = list(worksheet.iter_rows(min_row=1, max_row=min(25, worksheet.max_row or 1), values_only=True))
+        candidates = [(sum(value is not None and str(value).strip() != "" for value in row), idx, row)
+                      for idx, row in enumerate(preview, start=1)]
+        nonempty, header_row, header = max(candidates, key=lambda item: (item[0], -item[1]), default=(0, 1, ()))
     if nonempty == 0:
         return None
 
@@ -341,6 +417,12 @@ def main():
                         (raw_uri, args.run_id))
 
         from openpyxl import load_workbook
+        from gem_workbook import ACRONYMS, CHANGELOG, DATA, analyze_workbook
+
+        model = analyze_workbook(raw_file)
+        # About / README / Metadata / Data dictionary / Copyright describe the data; they are parsed into the
+        # catalog (record_workbook_metadata) instead of being loaded as if they were rows of data.
+        loadable = {sheet.name: sheet for sheet in model.sheets if sheet.role in (DATA, CHANGELOG, ACRONYMS)}
         workbook = load_workbook(raw_file, read_only=True, data_only=True)
         now = datetime.now(timezone.utc).isoformat()
         sheets, profile_rows = [], []
@@ -349,7 +431,14 @@ def main():
             if not workbook.sheetnames:
                 raise ValueError("Workbook has no worksheets")
             for sheet_index, sheet_name in enumerate(workbook.sheetnames, start=1):
-                parsed = read_sheet(workbook[sheet_name])
+                info = loadable.get(sheet_name)
+                if info is None:
+                    profile_rows.append({"sheet_name": sheet_name, "header_row": "", "column_name": "",
+                                         "normalized_column_name": "", "inferred_type": "n/a", "row_count": "0",
+                                         "non_null_count": "0", "null_count": "0", "sample_values_json": "[]",
+                                         "sheet_status": "metadata"})
+                    continue
+                parsed = read_sheet(workbook[sheet_name], info.header_row)
                 if parsed is None:
                     profile_rows.append({"sheet_name": sheet_name, "header_row": "", "column_name": "",
                                          "normalized_column_name": "", "inferred_type": "n/a", "row_count": "0",
@@ -451,6 +540,8 @@ def main():
         record_quality(args.run_id, "worksheets_discovered", "passed", workbook_sheet_count,
                        {"loaded_sheets": len(sheets), "empty_or_header_only": workbook_sheet_count - len(sheets)})
         record_quality(args.run_id, "rows_loaded", "passed", total_rows)
+        record_workbook_metadata(args.run_id, model)
+        queue_translations(model, sheets)
         if products:
             mine_records = products["coal_mine_register"]["frame"]
             mine_rows = mine_records.count()

@@ -8,3 +8,4 @@ data/landing/**
 !data/landing/gem/.gitkeep
 data/storage/**
 data/landing/gem/uploads/**
+models/

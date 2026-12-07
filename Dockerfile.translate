@@ -1,0 +1,10 @@
+# Offline translation into Russian with NLLB-200 (CTranslate2). Started only on demand:
+#   docker compose --profile translate run --rm translator            # translate the queue
+# One-time model conversion (needs internet, ~3 GB of downloads, takes a few minutes):
+#   docker compose --profile translate run --rm --entrypoint bash translator /opt/energy/convert_nllb.sh
+FROM python:3.11-slim-bookworm
+WORKDIR /opt/energy
+ENV PYTHONPATH=/opt/energy/src PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
+RUN pip install ctranslate2 transformers sentencepiece protobuf psycopg2-binary requests
+COPY convert_nllb.sh /opt/energy/convert_nllb.sh
+CMD ["python", "/opt/energy/src/translation.py"]

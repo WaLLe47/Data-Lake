@@ -77,6 +77,7 @@ services:
       AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?Set AIRFLOW_ADMIN_PASSWORD in .env}
       AIRFLOW_CONN_SPARK_DEFAULT: spark://spark%3A%2F%2Fspark-master%3A7077?deploy-mode=client&spark-binary=spark-submit
       CATALOG_DATABASE_URL: postgresql://airflow:${POSTGRES_PASSWORD}@postgres:5432/airflow
+      DEEPL_API_KEY: ${DEEPL_API_KEY:-}
       AIRFLOW_API_URL: http://airflow-webserver:8080
       JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
       PYSPARK_PYTHON: python3
@@ -162,6 +163,24 @@ services:
       timeout: 5s
       retries: 10
     restart: unless-stopped
+
+  translator:
+    profiles: ["translate"]
+    build:
+      context: .
+      dockerfile: Dockerfile.translate
+    environment:
+      CATALOG_DATABASE_URL: postgresql://airflow:${POSTGRES_PASSWORD}@postgres:5432/airflow
+      TRANSLATION_PROVIDER: ${TRANSLATION_PROVIDER:-nllb}
+      NLLB_THREADS: ${NLLB_THREADS:-4}
+      DEEPL_API_KEY: ${DEEPL_API_KEY:-}
+    volumes:
+      - ./src:/opt/energy/src:ro
+      - ./models:/opt/energy/models
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
 
 volumes:
   postgres-data:

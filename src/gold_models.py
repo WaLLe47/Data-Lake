@@ -5,8 +5,11 @@ from pyspark.sql.window import Window
 
 
 def source_field(frame, source_name, target_name, data_type="string", default=None):
-    if source_name in frame.columns:
-        value = F.col(source_name)
+    """Column of the source table; `source_name` may be a tuple of alternative names (first present wins)."""
+    names = (source_name,) if isinstance(source_name, str) else tuple(source_name)
+    present = next((name for name in names if name in frame.columns), None)
+    if present:
+        value = F.col(present)
     else:
         value = F.lit(default)
     if data_type:
@@ -17,7 +20,7 @@ def source_field(frame, source_name, target_name, data_type="string", default=No
 def map_mine_sheet(frame, closed_sheet):
     fields = [
         source_field(frame, "gem_mine_id", "gem_mine_id"),
-        source_field(frame, "country", "country"),
+        source_field(frame, ("country", "country_area"), "country"),
         source_field(frame, "mine_name", "mine_name"),
         (F.lit("Closed").alias("lifecycle_status") if closed_sheet
          else source_field(frame, "status", "lifecycle_status")),
@@ -56,10 +59,11 @@ def map_mine_sheet(frame, closed_sheet):
 
 
 def build_coal_mine_products(spark, silver_frames):
+    # Sheet names differ between releases ("Non-closed mines", "Global Coal Mine Tracker (Non-closed)").
     active = next((frame for name, frame in silver_frames.items()
-                   if name.casefold().startswith("global coal mine tracker (non-c")), None)
+                   if "non-closed" in name.casefold() or "non closed" in name.casefold()), None)
     closed = next((frame for name, frame in silver_frames.items()
-                   if name.casefold().startswith("global coal mine tracker (close")), None)
+                   if "closed" in name.casefold() and "non" not in name.casefold()), None)
     if active is None or closed is None:
         return {}
 

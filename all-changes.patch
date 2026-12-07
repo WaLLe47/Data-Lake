@@ -1,0 +1,1558 @@
+diff --git a/.env.example b/.env.example
+index b0cbe3d..ccdb842 100644
+--- a/.env.example
++++ b/.env.example
+@@ -7,3 +7,8 @@ AIRFLOW_ADMIN_USERNAME=admin
+ AIRFLOW_ADMIN_PASSWORD=change-this-password
+ POSTGRES_PASSWORD=change-this-postgres-password
+ GEM_SHEET_NAME=Units
++# Optional: DeepL API key for translating names and definitions into Russian (Free keys end with :fx)
++DEEPL_API_KEY=
++# Translation provider for `translator`: nllb (offline, default) or deepl
++TRANSLATION_PROVIDER=nllb
++NLLB_THREADS=4
+diff --git a/.gitignore b/.gitignore
+index f97cc29..118c6d1 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -8,3 +8,4 @@ data/landing/**
+ !data/landing/gem/.gitkeep
+ data/storage/**
+ data/landing/gem/uploads/**
++models/
+diff --git a/Dockerfile.translate b/Dockerfile.translate
+new file mode 100644
+index 0000000..857323b
+--- /dev/null
++++ b/Dockerfile.translate
+@@ -0,0 +1,10 @@
++# Offline translation into Russian with NLLB-200 (CTranslate2). Started only on demand:
++#   docker compose --profile translate run --rm translator            # translate the queue
++# One-time model conversion (needs internet, ~3 GB of downloads, takes a few minutes):
++#   docker compose --profile translate run --rm --entrypoint bash translator /opt/energy/convert_nllb.sh
++FROM python:3.11-slim-bookworm
++WORKDIR /opt/energy
++ENV PYTHONPATH=/opt/energy/src PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
++RUN pip install ctranslate2 transformers sentencepiece protobuf psycopg2-binary requests
++COPY convert_nllb.sh /opt/energy/convert_nllb.sh
++CMD ["python", "/opt/energy/src/translation.py"]
+diff --git a/compose.yaml b/compose.yaml
+index 6090366..5db196b 100644
+--- a/compose.yaml
++++ b/compose.yaml
+@@ -77,6 +77,7 @@ services:
+       AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?Set AIRFLOW_ADMIN_PASSWORD in .env}
+       AIRFLOW_CONN_SPARK_DEFAULT: spark://spark%3A%2F%2Fspark-master%3A7077?deploy-mode=client&spark-binary=spark-submit
+       CATALOG_DATABASE_URL: postgresql://airflow:${POSTGRES_PASSWORD}@postgres:5432/airflow
++      DEEPL_API_KEY: ${DEEPL_API_KEY:-}
+       AIRFLOW_API_URL: http://airflow-webserver:8080
+       JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
+       PYSPARK_PYTHON: python3
+@@ -163,6 +164,24 @@ services:
+       retries: 10
+     restart: unless-stopped
+ 
++  translator:
++    profiles: ["translate"]
++    build:
++      context: .
++      dockerfile: Dockerfile.translate
++    environment:
++      CATALOG_DATABASE_URL: postgresql://airflow:${POSTGRES_PASSWORD}@postgres:5432/airflow
++      TRANSLATION_PROVIDER: ${TRANSLATION_PROVIDER:-nllb}
++      NLLB_THREADS: ${NLLB_THREADS:-4}
++      DEEPL_API_KEY: ${DEEPL_API_KEY:-}
++    volumes:
++      - ./src:/opt/energy/src:ro
++      - ./models:/opt/energy/models
++    depends_on:
++      postgres:
++        condition: service_healthy
++    restart: "no"
++
+ volumes:
+   postgres-data:
+   storage-data:
+diff --git a/convert_nllb.sh b/convert_nllb.sh
+new file mode 100644
+index 0000000..ff8a993
+--- /dev/null
++++ b/convert_nllb.sh
+@@ -0,0 +1,10 @@
++#!/usr/bin/env bash
++# Converts facebook/nllb-200-distilled-600M to the CTranslate2 format (int8) and keeps the tokenizer next to it.
++set -euo pipefail
++OUT=/opt/energy/models/nllb-200-distilled-600M-ct2
++if [ -f "$OUT/model.bin" ]; then echo "Model already converted: $OUT"; exit 0; fi
++pip install torch --index-url https://download.pytorch.org/whl/cpu
++ct2-transformers-converter --model facebook/nllb-200-distilled-600M --output_dir "$OUT" \
++  --quantization int8 \
++  --copy_files tokenizer.json sentencepiece.bpe.model tokenizer_config.json special_tokens_map.json
++echo "Done: $OUT"
+diff --git a/src/catalog.py b/src/catalog.py
+index cba45d6..5e4c028 100644
+--- a/src/catalog.py
++++ b/src/catalog.py
+@@ -114,6 +114,67 @@ CREATE TABLE IF NOT EXISTS catalog.gold_products (
+     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+     UNIQUE(run_id,product_code)
+ );
++CREATE TABLE IF NOT EXISTS catalog.workbook_info (
++    run_id UUID PRIMARY KEY REFERENCES catalog.ingestion_runs(run_id) ON DELETE CASCADE,
++    tracker_slug TEXT NOT NULL,
++    release_hint TEXT,
++    title TEXT,
++    citation TEXT,
++    license TEXT,
++    contact TEXT,
++    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
++);
++CREATE TABLE IF NOT EXISTS catalog.field_definitions (
++    field_definition_id BIGSERIAL PRIMARY KEY,
++    run_id UUID NOT NULL REFERENCES catalog.ingestion_runs(run_id) ON DELETE CASCADE,
++    sheet_name TEXT NOT NULL,
++    column_name TEXT NOT NULL,
++    definition TEXT,
++    units TEXT,
++    notes TEXT,
++    inherited_from TEXT,
++    source_sheet TEXT,
++    source_row INTEGER,
++    UNIQUE(run_id, sheet_name, column_name)
++);
++CREATE TABLE IF NOT EXISTS catalog.value_definitions (
++    value_definition_id BIGSERIAL PRIMARY KEY,
++    run_id UUID NOT NULL REFERENCES catalog.ingestion_runs(run_id) ON DELETE CASCADE,
++    parent_field TEXT,
++    value TEXT NOT NULL,
++    definition TEXT,
++    source_sheet TEXT,
++    source_row INTEGER
++);
++CREATE TABLE IF NOT EXISTS catalog.schema_snapshots (
++    run_id UUID PRIMARY KEY REFERENCES catalog.ingestion_runs(run_id) ON DELETE CASCADE,
++    tracker_slug TEXT NOT NULL,
++    snapshot JSONB NOT NULL,
++    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
++);
++CREATE TABLE IF NOT EXISTS catalog.translations (
++    source_hash CHAR(64) NOT NULL,
++    target_lang TEXT NOT NULL DEFAULT 'ru',
++    source_text TEXT NOT NULL,
++    translated_text TEXT,
++    detected_lang TEXT,
++    provider TEXT,
++    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','done','failed')),
++    priority SMALLINT NOT NULL DEFAULT 1,
++    char_count INTEGER NOT NULL,
++    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
++    translated_at TIMESTAMPTZ,
++    PRIMARY KEY (source_hash, target_lang)
++);
++CREATE INDEX IF NOT EXISTS translations_pending_idx ON catalog.translations(priority, char_count) WHERE status = 'pending';
++CREATE OR REPLACE VIEW catalog.field_definitions_ru AS
++SELECT f.*, t.translated_text AS definition_ru
++FROM catalog.field_definitions f
++LEFT JOIN catalog.translations t
++  ON t.target_lang = 'ru'
++ AND t.source_hash = encode(sha256(convert_to(normalize(btrim(f.definition), NFC), 'UTF8')), 'hex');
++CREATE INDEX IF NOT EXISTS field_definitions_run_idx ON catalog.field_definitions(run_id,sheet_name);
++CREATE INDEX IF NOT EXISTS schema_snapshots_slug_idx ON catalog.schema_snapshots(tracker_slug);
+ CREATE INDEX IF NOT EXISTS column_profiles_run_idx ON catalog.column_profiles(run_id,sheet_name);
+ CREATE INDEX IF NOT EXISTS gold_products_run_idx ON catalog.gold_products(run_id,product_code);
+ CREATE INDEX IF NOT EXISTS ingestion_runs_created_idx ON catalog.ingestion_runs(created_at DESC);
+@@ -156,12 +217,13 @@ def init_catalog():
+ 
+ def get_dataset_id(cur, filename=None):
+     if filename:
+-        import re
+         from pathlib import Path
+ 
+-        stem = Path(filename).stem.lower()
+-        code = re.sub(r"[^a-z0-9]+", "_", stem).strip("_")[:80] or "workbook"
+-        dataset_code = f"gem_{code}"
++        from gem_workbook import tracker_slug
++
++        # One dataset per tracker, not per release: the date and version are not part of the identity,
++        # so successive releases of a tracker can be compared with each other.
++        dataset_code = f"gem_{tracker_slug(filename)}"[:90]
+         cur.execute(
+             """INSERT INTO catalog.datasets(source_id,dataset_code,display_name,description)
+                SELECT source_id,%s,%s,%s FROM catalog.sources WHERE source_code='gem'
+diff --git a/src/gem_ingest.py b/src/gem_ingest.py
+index 0afb427..3360c94 100644
+--- a/src/gem_ingest.py
++++ b/src/gem_ingest.py
+@@ -221,6 +221,77 @@ def record_gold_product(run_id, product_code, display_name, table_name, delta_pa
+         )
+ 
+ 
++def previous_snapshot(run_id, slug):
++    with connection() as conn, conn.cursor() as cur:
++        cur.execute("""SELECT s.snapshot FROM catalog.schema_snapshots s
++                       JOIN catalog.ingestion_runs r USING(run_id)
++                       WHERE s.tracker_slug=%s AND r.status='succeeded' AND s.run_id<>%s
++                       ORDER BY r.finished_at DESC NULLS LAST LIMIT 1""", (slug, run_id))
++        row = cur.fetchone()
++    return row[0] if row else None
++
++
++def record_workbook_metadata(run_id, model):
++    """Store what the workbook says about itself and check it against the previous release."""
++    from gem_workbook import schema_drift, schema_snapshot
++
++    snapshot = schema_snapshot(model)
++    previous = previous_snapshot(run_id, model.tracker_slug)
++    with connection() as conn, conn.cursor() as cur:
++        cur.execute("""INSERT INTO catalog.workbook_info(run_id,tracker_slug,release_hint,title,citation,license,contact)
++                       VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(run_id) DO NOTHING""",
++                    (run_id, model.tracker_slug, model.release_hint, model.info.get("title"),
++                     model.info.get("citation"), model.info.get("license"), model.info.get("contact")))
++        cur.execute("""INSERT INTO catalog.schema_snapshots(run_id,tracker_slug,snapshot) VALUES (%s,%s,%s)
++                       ON CONFLICT(run_id) DO UPDATE SET snapshot=EXCLUDED.snapshot""",
++                    (run_id, model.tracker_slug, Json(snapshot)))
++        for entry in model.entries:
++            if entry.entry_type == "field":
++                cur.execute("""INSERT INTO catalog.field_definitions
++                               (run_id,sheet_name,column_name,definition,units,notes,inherited_from,source_sheet,source_row)
++                               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
++                               ON CONFLICT(run_id,sheet_name,column_name) DO NOTHING""",
++                            (run_id, entry.data_sheet, entry.name, entry.definition, entry.units, entry.notes,
++                             entry.inherited_from or None, entry.source_sheet, entry.source_row))
++            elif entry.entry_type == "value":
++                cur.execute("""INSERT INTO catalog.value_definitions
++                               (run_id,parent_field,value,definition,source_sheet,source_row)
++                               VALUES (%s,%s,%s,%s,%s,%s)""",
++                            (run_id, entry.parent_field, entry.name, entry.definition,
++                             entry.source_sheet, entry.source_row))
++
++    coverage = model.coverage()
++    columns = sum(v["columns"] for v in coverage.values())
++    defined = sum(v["defined"] for v in coverage.values())
++    missing = {sheet: v["missing"][:50] for sheet, v in coverage.items() if v["missing"]}
++    # A column the workbook's own documentation does not describe is a finding about the source, not an error.
++    record_quality(run_id, "dictionary_coverage", "passed" if defined == columns else "warning",
++                   f"{defined}/{columns}", {"undefined_columns": missing})
++    if previous is None:
++        record_quality(run_id, "schema_drift", "passed", "first release seen for this tracker",
++                       {"tracker": model.tracker_slug})
++    else:
++        findings = schema_drift(snapshot, previous)
++        record_quality(run_id, "schema_drift", "warning" if findings else "passed",
++                       f"{len(findings)} change(s) against the previous release",
++                       {"tracker": model.tracker_slug, "findings": findings})
++
++
++def queue_translations(model, sheets):
++    """Put definitions and local-language names into the translation queue. Never fails the load."""
++    try:
++        from translation import PgStore, collect_translatable, enqueue_for_translation
++
++        names = set()
++        for sheet in sheets:
++            names |= collect_translatable(sheet["columns"], sheet["original_headers"], sheet["records"])
++        definitions = [text for entry in model.entries for text in (entry.definition, entry.notes) if text]
++        return enqueue_for_translation(PgStore(), definitions, names)
++    except Exception as exc:  # translation is an addition to the load, not a condition of it
++        print(f"WARNING: translation queue was not updated: {exc}")
++        return 0
++
++
+ def delta_layer(spark, frame, layer, digest, dataset_slug, sheet_slug):
+     path = STORAGE / "delta" / PIPELINE_VERSION / layer / "gem" / dataset_slug / f"sha256-{digest}" / sheet_slug
+     path.parent.mkdir(parents=True, exist_ok=True)
+@@ -256,12 +327,17 @@ def export_csv(frame, path):
+             writer.writerow(["" if value is None else value for value in row])
+ 
+ 
+-def read_sheet(worksheet):
+-    # Pick the densest row among the first 25 rows to tolerate title and note rows.
+-    preview = list(worksheet.iter_rows(min_row=1, max_row=min(25, worksheet.max_row or 1), values_only=True))
+-    candidates = [(sum(value is not None and str(value).strip() != "" for value in row), idx, row)
+-                  for idx, row in enumerate(preview, start=1)]
+-    nonempty, header_row, header = max(candidates, key=lambda item: (item[0], -item[1]), default=(0, 1, ()))
++def read_sheet(worksheet, header_row=None):
++    """Rows of one data sheet. `header_row` comes from gem_workbook; without it the header is guessed."""
++    if header_row:
++        header = next(worksheet.iter_rows(min_row=header_row, max_row=header_row, values_only=True), ())
++        nonempty = sum(value is not None and str(value).strip() != "" for value in header)
++    else:
++        # Fallback: the densest row among the first 25 rows.
++        preview = list(worksheet.iter_rows(min_row=1, max_row=min(25, worksheet.max_row or 1), values_only=True))
++        candidates = [(sum(value is not None and str(value).strip() != "" for value in row), idx, row)
++                      for idx, row in enumerate(preview, start=1)]
++        nonempty, header_row, header = max(candidates, key=lambda item: (item[0], -item[1]), default=(0, 1, ()))
+     if nonempty == 0:
+         return None
+ 
+@@ -341,6 +417,12 @@ def main():
+                         (raw_uri, args.run_id))
+ 
+         from openpyxl import load_workbook
++        from gem_workbook import ACRONYMS, CHANGELOG, DATA, analyze_workbook
++
++        model = analyze_workbook(raw_file)
++        # About / README / Metadata / Data dictionary / Copyright describe the data; they are parsed into the
++        # catalog (record_workbook_metadata) instead of being loaded as if they were rows of data.
++        loadable = {sheet.name: sheet for sheet in model.sheets if sheet.role in (DATA, CHANGELOG, ACRONYMS)}
+         workbook = load_workbook(raw_file, read_only=True, data_only=True)
+         now = datetime.now(timezone.utc).isoformat()
+         sheets, profile_rows = [], []
+@@ -349,7 +431,14 @@ def main():
+             if not workbook.sheetnames:
+                 raise ValueError("Workbook has no worksheets")
+             for sheet_index, sheet_name in enumerate(workbook.sheetnames, start=1):
+-                parsed = read_sheet(workbook[sheet_name])
++                info = loadable.get(sheet_name)
++                if info is None:
++                    profile_rows.append({"sheet_name": sheet_name, "header_row": "", "column_name": "",
++                                         "normalized_column_name": "", "inferred_type": "n/a", "row_count": "0",
++                                         "non_null_count": "0", "null_count": "0", "sample_values_json": "[]",
++                                         "sheet_status": "metadata"})
++                    continue
++                parsed = read_sheet(workbook[sheet_name], info.header_row)
+                 if parsed is None:
+                     profile_rows.append({"sheet_name": sheet_name, "header_row": "", "column_name": "",
+                                          "normalized_column_name": "", "inferred_type": "n/a", "row_count": "0",
+@@ -451,6 +540,8 @@ def main():
+         record_quality(args.run_id, "worksheets_discovered", "passed", workbook_sheet_count,
+                        {"loaded_sheets": len(sheets), "empty_or_header_only": workbook_sheet_count - len(sheets)})
+         record_quality(args.run_id, "rows_loaded", "passed", total_rows)
++        record_workbook_metadata(args.run_id, model)
++        queue_translations(model, sheets)
+         if products:
+             mine_records = products["coal_mine_register"]["frame"]
+             mine_rows = mine_records.count()
+diff --git a/src/gem_workbook.py b/src/gem_workbook.py
+new file mode 100644
+index 0000000..8e5f8d4
+--- /dev/null
++++ b/src/gem_workbook.py
+@@ -0,0 +1,425 @@
++"""Structure-aware reading of Global Energy Monitor (GEM) tracker workbooks.
++
++GEM publishes no single machine-readable schema, but every tracker workbook describes itself:
++service sheets (About / README / Metadata / Data dictionary / Column Key / ...) next to the data
++sheets. This module reads that self-description instead of hard-coding one layout per tracker:
++
++1. every sheet gets a role (data, metadata, acronyms, copyright, changelog);
++2. the header row of every data sheet is found from the sheet itself;
++3. definitions are extracted from the metadata sheets as (name, definition) pairs, whatever the
++   layout; a pair is a *field* definition only when its name matches a real column header of a
++   data sheet, otherwise it is a *value* definition (for example the meaning of a status);
++4. the result can be compared with a previous release (schema drift) without failing the load.
++
++The module depends on openpyxl only, so it can be tested without Spark or Postgres.
++"""
++
++import re
++from dataclasses import dataclass, field
++from pathlib import Path
++
++# ---------------------------------------------------------------------------------------------
++# Sheet roles
++# ---------------------------------------------------------------------------------------------
++
++DATA, METADATA, ACRONYMS, COPYRIGHT, CHANGELOG = "data", "metadata", "acronyms", "copyright", "changelog"
++
++_METADATA_NAME = re.compile(
++    r"^(about\b.*|readme|metadata|notes|instructions|introduction\b.*|"
++    r"(data |column )?dictionary|column key|field descriptions?)$", re.IGNORECASE)
++_NAME_ROLES = (
++    (re.compile(r"^acronyms?\b", re.IGNORECASE), ACRONYMS),
++    (re.compile(r"^copyright\b", re.IGNORECASE), COPYRIGHT),
++    (re.compile(r"^change ?log\b", re.IGNORECASE), CHANGELOG),
++)
++
++
++def norm(text):
++    """Comparison key for headers and names: case, spacing and trailing punctuation are ignored."""
++    text = re.sub(r"\s+", " ", str(text or "").replace("\xa0", " ")).strip().lower()
++    return text.rstrip(":.*")
++
++
++def loose(text):
++    """Weaker key: also ignores parenthesised parts and '(s)', e.g. 'Owner(s)' ~ 'Owner'."""
++    text = re.sub(r"\(s\)", "", str(text or ""), flags=re.IGNORECASE)
++    return norm(re.sub(r"\([^)]*\)", " ", text))
++
++
++def classify_sheet(name):
++    """Role of a sheet judged by its name. Anything not recognised is treated as data."""
++    stripped = str(name).strip()
++    for pattern, role in _NAME_ROLES:
++        if pattern.search(stripped):
++            return role
++    return METADATA if _METADATA_NAME.match(stripped) else DATA
++
++
++# ---------------------------------------------------------------------------------------------
++# Rows and header detection
++# ---------------------------------------------------------------------------------------------
++
++def _text(value):
++    if value is None:
++        return ""
++    return str(value).replace("\xa0", " ").strip()
++
++
++def _is_number(text):
++    return bool(re.fullmatch(r"[+-]?\d+(?:[.,]\d+)?(?:[eE][+-]?\d+)?", text))
++
++
++def detect_header_row(preview):
++    """Header row number (1-based) of a data sheet from its first rows.
++
++    GEM data sheets put the header in row 1, but some (finance) have title lines above it. The header
++    is the first row that is almost as full as the fullest row and does not start with a number
++    (year columns such as 2019, 2020 are legitimate header cells).
++    """
++    counts = [(number, [_text(v) for v in row]) for number, row in preview]
++    filled = [(number, [c for c in cells if c]) for number, cells in counts]
++    widest = max((len(cells) for _, cells in filled), default=0)
++    if widest == 0:
++        return None
++    for number, cells in filled:
++        if len(cells) >= max(2, 0.8 * widest) and not _is_number(cells[0]):
++            return number
++    return next((number for number, cells in filled if cells), None)
++
++
++def _shifted(row):
++    """Row cells as text with leading empty columns dropped (some tabs are shifted by merged cells)."""
++    cells = [_text(v) for v in row]
++    while cells and not cells[-1]:
++        cells.pop()
++    first = next((i for i, c in enumerate(cells) if c), None)
++    return [] if first is None else cells[first:]
++
++
++# ---------------------------------------------------------------------------------------------
++# Definitions
++# ---------------------------------------------------------------------------------------------
++
++# How the first row of a definitions table labels its columns.
++_HEADER_ROLES = {
++    "column": "name", "column name": "name", "variablename": "name", "variable name": "name",
++    "field": "name", "field name": "name", "name": "name", "metadata": "name",
++    "units": "units", "unit": "units",
++    "sheet": "scope",
++    "shapefilefieldname": "alias",
++    "full name": "value",
++    "definition": "definition", "description": "definition",
++    "notes": "notes", "reference": "reference",
++}
++_COLUMN_OPTIONS = re.compile(r'^"?(?P<field>[^"]+?)"?\s+column options:?$', re.IGNORECASE)
++_TAB_MARKER = re.compile(r'^"?(?P<tab>.+?)"?\s+tab$', re.IGNORECASE)
++_DEFINITIONS_TITLE = re.compile(r"^(?P<field>.+?)\s+definitions?$", re.IGNORECASE)
++
++
++@dataclass
++class Entry:
++    name: str
++    definition: str = ""
++    units: str = ""
++    notes: str = ""
++    entry_type: str = "other"        # field | value | other
++    parent_field: str = ""           # for values: the field they describe
++    data_sheet: str = ""             # for fields: the data sheet that has this column
++    source_sheet: str = ""
++    source_row: int = 0
++    inherited_from: str = ""         # another data sheet whose definition of the same column was reused
++
++
++@dataclass
++class SheetInfo:
++    name: str
++    role: str
++    header_row: int | None = None
++    headers: list = field(default_factory=list)
++
++
++@dataclass
++class WorkbookModel:
++    filename: str
++    tracker_slug: str
++    release_hint: str
++    sheets: list
++    info: dict
++    entries: list
++
++    def data_sheets(self):
++        return [s for s in self.sheets if s.role == DATA and s.headers]
++
++    def fields(self):
++        return [e for e in self.entries if e.entry_type == "field"]
++
++    def coverage(self):
++        """Per data sheet: columns that have a definition, and columns that do not."""
++        defined = {(e.data_sheet, norm(e.name)) for e in self.fields()}
++        report = {}
++        for sheet in self.data_sheets():
++            headers = [h for h in sheet.headers if h]
++            missing = [h for h in headers if (sheet.name, norm(h)) not in defined]
++            report[sheet.name] = {"columns": len(headers), "defined": len(headers) - len(missing),
++                                  "missing": missing}
++        return report
++
++
++def _match_sheet(text, sheet_names):
++    """Data sheet a marker such as 'Plumes', '"Blast furnaces" tab' or 'Dictionary (Closed mines)' points to."""
++    key = norm(text)
++    marker = _TAB_MARKER.match(text.strip())
++    candidates = [norm(marker.group("tab"))] if marker else []
++    candidates.append(key)
++    paren = re.search(r"\(([^)]+)\)\s*$", text)
++    if paren:
++        candidates.append(norm(paren.group(1)))
++    for candidate in candidates:
++        for name in sheet_names:
++            if norm(name) == candidate:
++                return name
++    for candidate in candidates:
++        if len(candidate) < 4:
++            continue
++        close = [n for n in sheet_names if candidate in norm(n)]
++        if len(close) == 1:
++            return close[0]
++    return None
++
++
++def parse_metadata_sheet(sheet_name, rows, data_sheets):
++    """Extract entries from one metadata sheet.
++
++    `rows` is an iterable of (row_number, cells); `data_sheets` maps data sheet name -> header list.
++    """
++    names = list(data_sheets)
++    headers_of = {name: {norm(h) for h in headers if h} for name, headers in data_sheets.items()}
++    loose_of = {name: {loose(h) for h in headers if h} for name, headers in data_sheets.items()}
++    entries, info = [], {}
++    scope, section, table, last_number, last_field = None, "", None, 0, ""
++
++    for number, row in rows:
++        cells = _shifted(row)
++        if not cells:
++            continue
++        if number - last_number > 1:
++            table = None
++        last_number = number
++
++        if len(cells) == 1:
++            line = cells[0]
++            lowered = line.lower()
++            if number <= 12:
++                if lowered.startswith("copyright"):
++                    info.setdefault("license", line)
++                elif "recommended citation" in lowered:
++                    info.setdefault("citation", re.sub(r"^recommended citation:?\s*", "", line, flags=re.I))
++                elif lowered.startswith("contact"):
++                    info.setdefault("contact", line)
++                elif "title" not in info and len(line) > 8:
++                    info["title"] = line
++            matched = _match_sheet(line, names)
++            if matched:
++                scope, table, section = matched, None, line
++            else:
++                section, table, scope = line, None, None
++            continue
++
++        first = norm(cells[0])
++        roles = {i: _HEADER_ROLES[norm(c)] for i, c in enumerate(cells) if norm(c) in _HEADER_ROLES}
++        if first in _HEADER_ROLES and len(roles) >= 2:
++            table = {"roles": roles, "parent": ""}
++            continue
++        options = _COLUMN_OPTIONS.match(cells[0])
++        if options and len(cells) >= 2:
++            table = {"roles": {0: "value", 1: "definition"}, "parent": options.group("field").strip()}
++            continue
++
++        entry = Entry(name=cells[0], source_sheet=sheet_name, source_row=number)
++        entry_scope = None
++        if table:
++            roles = table["roles"]
++            picked = {role: cells[i] for i, role in roles.items() if i < len(cells)}
++            if picked.get("scope"):
++                entry_scope = _match_sheet(picked["scope"], names)
++            if "value" in roles.values():
++                # Column | Full Name | Notes  ->  field, one of its values, the meaning of that value
++                entry.parent_field = picked.get("name", "") or table["parent"]
++                entry.name = picked.get("value", "") or cells[0]
++                entry.entry_type = "value"
++            else:
++                entry.name = picked.get("name", cells[0]) if "name" in roles.values() else cells[0]
++                if "scope" in roles.values() and not picked.get("name"):
++                    entry.name = cells[1] if len(cells) > 1 else cells[0]
++                entry.parent_field = table["parent"]
++            entry.definition = picked.get("definition", "") or picked.get("notes", "")
++            entry.notes = picked.get("notes", "") if picked.get("definition") else ""
++            entry.units = picked.get("units", "")
++            if entry.entry_type == "other" and "definition" not in roles.values() and "notes" not in roles.values():
++                entry.definition = " ".join(cells[1:])
++        else:
++            entry.definition = max(cells[1:], key=len) if len(cells) > 1 else ""
++
++        # Cross-check with the real columns: only a name that is a column header is a field.
++        if entry.entry_type != "value":
++            targets = [entry_scope or scope] if (entry_scope or scope) in headers_of else names
++            hits = [n for n in targets if norm(entry.name) in headers_of[n]]
++            if not hits:
++                hits = [n for n in targets if loose(entry.name) and loose(entry.name) in loose_of[n]]
++            if hits:
++                entry.entry_type = "field"
++                last_field = entry.name
++                for hit in hits:
++                    entries.append(Entry(**{**entry.__dict__, "data_sheet": hit}))
++                continue
++            entry.entry_type = "value"
++            if not entry.parent_field:
++                titled = _DEFINITIONS_TITLE.match(section)
++                entry.parent_field = titled.group("field") if titled else last_field
++            if not entry.parent_field:
++                entry.entry_type = "other"
++        entries.append(entry)
++    return entries, info
++
++
++# ---------------------------------------------------------------------------------------------
++# Whole workbook
++# ---------------------------------------------------------------------------------------------
++
++_MONTHS = ("january february march april may june july august september october november december "
++           "jan feb mar apr jun jul aug sep sept oct nov dec").split()
++_NOISE = re.compile(
++    r"\b(" + "|".join(_MONTHS) + r"|v\d+(\.\d+)*|version|final|standard|copy|release|corrected|"
++    r"data|global energy monitor|\d{4}|\d{2})\b", re.IGNORECASE)
++
++
++def tracker_slug(filename):
++    """Stable tracker identity: the file name without dates, versions and release words.
++
++    'Global-Coal-Plant-Tracker-July-2026.xlsx' and '...-January-2025.xlsx' give the same slug, so the
++    releases of one tracker can be compared with each other.
++    """
++    stem = Path(filename).stem
++    stem = re.sub(r"\(.*?\)", " ", stem)
++    stem = re.sub(r"\bfrom \d{4} to \d{4}\b", " ", stem, flags=re.IGNORECASE)
++    stem = _NOISE.sub(" ", stem.replace("_", " ").replace("-", " "))
++    slug = re.sub(r"[^a-z0-9]+", "_", stem.lower()).strip("_")
++    return slug or "workbook"
++
++
++def release_hint(filename):
++    text = Path(filename).stem.replace("_", " ").replace("-", " ")
++    month = re.search(r"\b(" + "|".join(_MONTHS[:12]) + r")\b\W*(\d{4})", text, re.IGNORECASE)
++    if month:
++        return f"{month.group(1).capitalize()} {month.group(2)}"
++    iso = re.search(r"\b(\d{4}) (\d{2})\b", text)
++    return f"{iso.group(1)}-{iso.group(2)}" if iso else ""
++
++
++def analyze_workbook(path, preview_rows=40, metadata_rows=400):
++    """Read only what is needed to understand a workbook: sheet roles, headers, definitions."""
++    from openpyxl import load_workbook
++
++    path = Path(path)
++    workbook = load_workbook(path, read_only=True, data_only=True)
++    try:
++        sheets, previews, metadata_rows_by_sheet = [], {}, {}
++        for worksheet in workbook.worksheets:
++            role = classify_sheet(worksheet.title)
++            limit = metadata_rows if role in (METADATA, COPYRIGHT) else preview_rows
++            rows = [(n, list(r)) for n, r in enumerate(worksheet.iter_rows(max_row=limit, values_only=True), 1)]
++            sheet = SheetInfo(worksheet.title, role)
++            if role in (DATA, ACRONYMS, CHANGELOG):
++                sheet.header_row = detect_header_row(rows)
++                if sheet.header_row:
++                    sheet.headers = [_text(v) for v in rows[sheet.header_row - 1][1]]
++                    while sheet.headers and not sheet.headers[-1]:
++                        sheet.headers.pop()
++            elif role in (METADATA, COPYRIGHT):
++                metadata_rows_by_sheet[worksheet.title] = rows
++            sheets.append(sheet)
++    finally:
++        workbook.close()
++
++    data_sheets = {s.name: s.headers for s in sheets if s.role == DATA and s.headers}
++    metadata_names = [s.name for s in sheets if s.role == METADATA]
++    entries, info = [], {}
++    for index, sheet in enumerate(sheets):
++        if sheet.role != METADATA:
++            continue
++        scope = data_sheets
++        if len([s for s in metadata_names if re.match(r"^about\b", s, re.I)]) > 1:
++            # Portal-style workbooks: each 'About X' sheet describes the data sheets that follow it.
++            following = []
++            for later in sheets[index + 1:]:
++                if later.role == METADATA:
++                    break
++                if later.role == DATA and later.name in data_sheets:
++                    following.append(later.name)
++            scope = {n: data_sheets[n] for n in following}
++        sheet_entries, sheet_info = parse_metadata_sheet(sheet.name, metadata_rows_by_sheet[sheet.name], scope)
++        entries.extend(sheet_entries)
++        for key, value in sheet_info.items():
++            info.setdefault(key, value)
++
++    entries.extend(_inherit_definitions(sheets, entries))
++
++    for rows in (metadata_rows_by_sheet.get(s.name, []) for s in sheets if s.role == COPYRIGHT):
++        _, copyright_info = parse_metadata_sheet("Copyright", rows, {})
++        for key, value in copyright_info.items():
++            info.setdefault(key, value)
++
++    return WorkbookModel(path.name, tracker_slug(path.name), release_hint(path.name), sheets, info, entries)
++
++
++def _inherit_definitions(sheets, entries):
++    """Reuse a definition for the same column name in sibling sheets that have none of their own.
++
++    Workbooks often describe a column once ('Status') and then several sheets use it (Data, Below
++    Threshold). The copy is marked with `inherited_from`, so it stays distinguishable from a definition
++    that the sheet's own documentation gave.
++    """
++    have = {(e.data_sheet, norm(e.name)) for e in entries if e.entry_type == "field"}
++    by_name = {}
++    for e in entries:
++        if e.entry_type == "field":
++            by_name.setdefault(norm(e.name), e)
++    inherited = []
++    for sheet in sheets:
++        if sheet.role != DATA:
++            continue
++        for header in sheet.headers:
++            key = norm(header)
++            if header and (sheet.name, key) not in have and key in by_name:
++                donor = by_name[key]
++                inherited.append(Entry(**{**donor.__dict__, "name": header, "data_sheet": sheet.name,
++                                          "inherited_from": donor.data_sheet}))
++                have.add((sheet.name, key))
++    return inherited
++
++
++# ---------------------------------------------------------------------------------------------
++# Drift between releases
++# ---------------------------------------------------------------------------------------------
++
++def schema_snapshot(model):
++    """Compact comparable description of a workbook: {data sheet: [column headers]}."""
++    return {s.name: [h for h in s.headers if h] for s in model.data_sheets()}
++
++
++def schema_drift(current, previous):
++    """Differences between two snapshots. Returns a list of findings; empty means identical."""
++    findings = []
++    for name in sorted(set(current) - set(previous)):
++        findings.append({"kind": "sheet_added", "sheet": name})
++    for name in sorted(set(previous) - set(current)):
++        findings.append({"kind": "sheet_removed", "sheet": name})
++    for name in sorted(set(current) & set(previous)):
++        now, before = current[name], previous[name]
++        added = [c for c in now if norm(c) not in {norm(b) for b in before}]
++        removed = [c for c in before if norm(c) not in {norm(n) for n in now}]
++        if added or removed:
++            findings.append({"kind": "columns_changed", "sheet": name, "added": added, "removed": removed})
++        elif [norm(c) for c in now] != [norm(c) for c in before]:
++            findings.append({"kind": "columns_reordered", "sheet": name})
++    return findings
+diff --git a/src/gold_models.py b/src/gold_models.py
+index eb5b040..45f51f6 100644
+--- a/src/gold_models.py
++++ b/src/gold_models.py
+@@ -5,8 +5,11 @@ from pyspark.sql.window import Window
+ 
+ 
+ def source_field(frame, source_name, target_name, data_type="string", default=None):
+-    if source_name in frame.columns:
+-        value = F.col(source_name)
++    """Column of the source table; `source_name` may be a tuple of alternative names (first present wins)."""
++    names = (source_name,) if isinstance(source_name, str) else tuple(source_name)
++    present = next((name for name in names if name in frame.columns), None)
++    if present:
++        value = F.col(present)
+     else:
+         value = F.lit(default)
+     if data_type:
+@@ -17,7 +20,7 @@ def source_field(frame, source_name, target_name, data_type="string", default=No
+ def map_mine_sheet(frame, closed_sheet):
+     fields = [
+         source_field(frame, "gem_mine_id", "gem_mine_id"),
+-        source_field(frame, "country", "country"),
++        source_field(frame, ("country", "country_area"), "country"),
+         source_field(frame, "mine_name", "mine_name"),
+         (F.lit("Closed").alias("lifecycle_status") if closed_sheet
+          else source_field(frame, "status", "lifecycle_status")),
+@@ -56,10 +59,11 @@ def map_mine_sheet(frame, closed_sheet):
+ 
+ 
+ def build_coal_mine_products(spark, silver_frames):
++    # Sheet names differ between releases ("Non-closed mines", "Global Coal Mine Tracker (Non-closed)").
+     active = next((frame for name, frame in silver_frames.items()
+-                   if name.casefold().startswith("global coal mine tracker (non-c")), None)
++                   if "non-closed" in name.casefold() or "non closed" in name.casefold()), None)
+     closed = next((frame for name, frame in silver_frames.items()
+-                   if name.casefold().startswith("global coal mine tracker (close")), None)
++                   if "closed" in name.casefold() and "non" not in name.casefold()), None)
+     if active is None or closed is None:
+         return {}
+ 
+diff --git a/src/translation.py b/src/translation.py
+new file mode 100644
+index 0000000..54af5cd
+--- /dev/null
++++ b/src/translation.py
+@@ -0,0 +1,343 @@
++"""Translation of GEM text into Russian (NLLB-200 offline by default, DeepL optional), built around a cache.
++
++How it works
++- During ingestion every translatable string (local-language names, owners, definitions) is put into
++  catalog.translations as 'pending'. A string is stored once, whatever number of releases contain it.
++- `python translation.py` translates pending strings, definitions first. With NLLB (offline, no limits)
++  it works through the whole queue; with DeepL it stops before the monthly limit is exhausted. The next
++  run continues where this one stopped. The provider is chosen with --provider or TRANSLATION_PROVIDER.
++- Originals are never replaced: the translation lives next to them, keyed by the hash of the source text.
++
++NLLB runs through CTranslate2 and needs the packages from Dockerfile.translate; DeepL uses `requests`.
++Everything except PgStore and the real NLLB model works without a database or a network (testable).
++"""
++
++import argparse
++import hashlib
++import os
++import re
++import time
++import unicodedata
++
++TARGET_LANG = "ru"
++PRIORITY_DEFINITION, PRIORITY_NAME = 0, 1
++
++# Columns whose values are names or text in the local language of the asset.
++TRANSLATABLE_HEADER = re.compile(
++    r"non-eng|other lang|in local|\(local|name \(other\)|name\(s\) in local|local language|local script|"
++    r"name local|local-language", re.IGNORECASE)
++
++_LETTER = re.compile(r"[^\W\d_]", re.UNICODE)
++_CYRILLIC = re.compile(r"[\u0400-\u04ff]")
++_LATIN = re.compile(r"[A-Za-z]")
++
++
++def normalize_text(text):
++    return unicodedata.normalize("NFC", str(text)).strip()
++
++
++def text_hash(text):
++    return hashlib.sha256(normalize_text(text).encode("utf-8")).hexdigest()
++
++
++def needs_translation(text):
++    """False for empty values, links, codes without letters, and text that is already Russian."""
++    value = normalize_text(text or "")
++    if len(value) < 2 or value.lower().startswith(("http://", "https://", "www.")):
++        return False
++    if not _LETTER.search(value):
++        return False
++    if _CYRILLIC.search(value) and not _LATIN.search(value):
++        return False
++    return True
++
++
++def collect_translatable(columns, original_headers, records):
++    """Distinct values of the local-language columns of one loaded sheet."""
++    wanted = [column for column, header in zip(columns, original_headers) if TRANSLATABLE_HEADER.search(header or "")]
++    found = set()
++    for record in records:
++        for column in wanted:
++            value = record.get(column)
++            if value and needs_translation(value):
++                found.add(normalize_text(value))
++    return found
++
++
++def make_batches(texts, max_items=50, max_chars=20000):
++    """Groups texts for DeepL (at most 50 texts per request; a request body is limited to 128 KiB)."""
++    batch, size = [], 0
++    for text in texts:
++        if batch and (len(batch) >= max_items or size + len(text) > max_chars):
++            yield batch
++            batch, size = [], 0
++        batch.append(text)
++        size += len(text)
++    if batch:
++        yield batch
++
++
++class QuotaExceeded(Exception):
++    pass
++
++
++class DeepLClient:
++    """Minimal client for the DeepL REST API (Free keys end with ':fx' and use api-free.deepl.com)."""
++
++    def __init__(self, api_key, session=None, sleep=time.sleep):
++        if not api_key:
++            raise ValueError("DEEPL_API_KEY is empty")
++        import requests
++
++        self.session = session or requests.Session()
++        self.sleep = sleep
++        self.base = "https://api-free.deepl.com" if api_key.endswith(":fx") else "https://api.deepl.com"
++        self.headers = {"Authorization": f"DeepL-Auth-Key {api_key}"}
++
++    def _request(self, method, path, **kwargs):
++        for attempt in range(4):
++            response = getattr(self.session, method)(self.base + path, headers=self.headers, timeout=60, **kwargs)
++            status = response.status_code
++            if status in (429, 500, 502, 503, 504):
++                self.sleep(2 ** attempt)
++                continue
++            if status == 456:
++                raise QuotaExceeded("DeepL monthly character limit reached")
++            if status in (401, 403):
++                raise PermissionError("DeepL rejected the API key")
++            if status >= 400:
++                raise RuntimeError(f"DeepL error {status}: {response.text[:200]}")
++            return response.json()
++        raise RuntimeError("DeepL is not responding (repeated 429/5xx)")
++
++    def usage(self):
++        data = self._request("get", "/v2/usage")
++        return int(data["character_count"]), int(data["character_limit"])
++
++    def translate(self, texts):
++        data = self._request("post", "/v2/translate", json={"text": list(texts), "target_lang": TARGET_LANG.upper()})
++        return [(item["text"], item.get("detected_source_language", "").lower()) for item in data["translations"]]
++
++
++# ---------------------------------------------------------------------------------------------
++# NLLB-200 (offline) through CTranslate2
++# ---------------------------------------------------------------------------------------------
++
++NLLB_TARGET = "rus_Cyrl"
++
++# Script -> NLLB language code. A script does not identify a language (Arabic script is also Persian
++# or Urdu, Han is also Traditional Chinese), so this is a best guess that is right for most names.
++_SCRIPTS = (
++    (re.compile(r"[\u3040-\u30ff]"), "jpn_Jpan"),      # kana first: Japanese also contains Han
++    (re.compile(r"[\uac00-\ud7af]"), "kor_Hang"),
++    (re.compile(r"[\u4e00-\u9fff]"), "zho_Hans"),
++    (re.compile(r"[\u0600-\u06ff]"), "arb_Arab"),
++    (re.compile(r"[\u0e00-\u0e7f]"), "tha_Thai"),
++    (re.compile(r"[\u0900-\u097f]"), "hin_Deva"),
++    (re.compile(r"[\u0980-\u09ff]"), "ben_Beng"),
++    (re.compile(r"[\u0370-\u03ff]"), "ell_Grek"),
++    (re.compile(r"[\u0590-\u05ff]"), "heb_Hebr"),
++    (re.compile(r"[\u10a0-\u10ff]"), "kat_Geor"),
++    (re.compile(r"[\u0530-\u058f]"), "hye_Armn"),
++)
++# Latin script: letters that point to one language; everything else is treated as English.
++_LATIN_HINTS = (
++    # No re.IGNORECASE: it would make the dotless Turkish 'ı' match every 'i'.
++    (re.compile(r"[ăđơưạảấầẩẫậếềểễệốồổỗộớờởỡợứừửữựỳỷỹỵĂĐƠƯ]"), "vie_Latn"),
++    (re.compile(r"[ñÑ¿¡]"), "spa_Latn"),
++    (re.compile(r"[ãõÃÕ]"), "por_Latn"),
++    (re.compile(r"[şğıŞĞİ]"), "tur_Latn"),
++    (re.compile(r"[łąęśźżćńŁĄĘŚŹŻĆŃ]"), "pol_Latn"),
++    (re.compile(r"[ßäöüÄÖÜ]"), "deu_Latn"),
++    (re.compile(r"[èêàœÈÊÀŒ]"), "fra_Latn"),
++)
++
++
++def detect_source_lang(text):
++    """NLLB source language code guessed from the script (and a few telltale Latin letters)."""
++    value = normalize_text(text)
++    for pattern, code in _SCRIPTS:
++        if pattern.search(value):
++            return code
++    for pattern, code in _LATIN_HINTS:
++        if pattern.search(value):
++            return code
++    return "eng_Latn"
++
++
++class NllbClient:
++    """Offline translator: NLLB-200 converted for CTranslate2 (see Dockerfile.translate for the conversion).
++
++    `translator` and `tokenizer_for` can be injected for tests; otherwise they are created from the
++    model directory on first use, so importing this module needs neither ctranslate2 nor transformers.
++    """
++
++    provider = "nllb"
++
++    def __init__(self, model_dir=None, translator=None, tokenizer_for=None, beam_size=4, max_chars=300):
++        self.model_dir = model_dir or os.environ.get("NLLB_MODEL_DIR", "/opt/energy/models/nllb-200-distilled-600M-ct2")
++        self.beam_size, self.max_chars = beam_size, max_chars
++        self._translator, self._tokenizer_for, self._tokenizers = translator, tokenizer_for, {}
++
++    def _load(self):
++        if self._translator is None:
++            import ctranslate2
++
++            self._translator = ctranslate2.Translator(
++                self.model_dir, device="cpu", compute_type="int8",
++                inter_threads=1, intra_threads=int(os.environ.get("NLLB_THREADS", "4")))
++        if self._tokenizer_for is None:
++            from transformers import AutoTokenizer
++
++            self._tokenizer_for = lambda lang: AutoTokenizer.from_pretrained(self.model_dir, src_lang=lang)
++
++    def _tokenizer(self, lang):
++        if lang not in self._tokenizers:
++            self._tokenizers[lang] = self._tokenizer_for(lang)
++        return self._tokenizers[lang]
++
++    def translate(self, texts):
++        """[(russian text, detected NLLB source language)] in the order of `texts`."""
++        self._load()
++        results = [None] * len(texts)
++        by_lang = {}
++        for index, text in enumerate(texts):
++            by_lang.setdefault(detect_source_lang(text), []).append(index)
++        for lang, indexes in by_lang.items():
++            tokenizer = self._tokenizer(lang)
++            sources = [tokenizer.convert_ids_to_tokens(tokenizer.encode(texts[i][:self.max_chars])) for i in indexes]
++            outputs = self._translator.translate_batch(
++                sources, target_prefix=[[NLLB_TARGET]] * len(sources), beam_size=self.beam_size,
++                max_decoding_length=256)
++            for i, output in zip(indexes, outputs):
++                tokens = output.hypotheses[0][1:]           # the first token is the target language code
++                results[i] = (tokenizer.decode(tokenizer.convert_tokens_to_ids(tokens)).strip(), lang)
++        return results
++
++
++# ---------------------------------------------------------------------------------------------
++# Storage
++# ---------------------------------------------------------------------------------------------
++
++class PgStore:
++    """catalog.translations in PostgreSQL."""
++
++    def enqueue(self, texts, priority):
++        from psycopg2.extras import execute_values
++
++        from catalog import connection
++
++        rows = [(text_hash(t), TARGET_LANG, normalize_text(t), priority, len(normalize_text(t))) for t in texts]
++        with connection() as conn, conn.cursor() as cur:
++            for start in range(0, len(rows), 2000):
++                execute_values(cur, """INSERT INTO catalog.translations
++                                       (source_hash, target_lang, source_text, priority, char_count)
++                                       VALUES %s ON CONFLICT (source_hash, target_lang) DO NOTHING""",
++                               rows[start:start + 2000])
++        return len(rows)
++
++    def pending(self, limit):
++        from catalog import connection
++
++        with connection() as conn, conn.cursor() as cur:
++            cur.execute("""SELECT source_hash, source_text FROM catalog.translations
++                           WHERE status = 'pending' AND target_lang = %s
++                           ORDER BY priority, char_count, source_hash LIMIT %s""", (TARGET_LANG, limit))
++            return cur.fetchall()
++
++    def stats(self):
++        from catalog import connection
++
++        with connection() as conn, conn.cursor() as cur:
++            cur.execute("""SELECT status, count(*), coalesce(sum(char_count), 0) FROM catalog.translations
++                           WHERE target_lang = %s GROUP BY status""", (TARGET_LANG,))
++            return {status: (count, chars) for status, count, chars in cur.fetchall()}
++
++    def save(self, results, provider="deepl"):
++        from catalog import connection
++
++        with connection() as conn, conn.cursor() as cur:
++            for source_hash, translated, language in results:
++                cur.execute("""UPDATE catalog.translations
++                               SET translated_text=%s, detected_lang=%s, provider=%s, status='done', translated_at=now()
++                               WHERE source_hash=%s AND target_lang=%s""",
++                            (translated, language, provider, source_hash, TARGET_LANG))
++
++
++def enqueue_for_translation(store, definitions=(), names=()):
++    """Queue texts for translation. Definitions go first because they are few and most useful."""
++    queued = 0
++    queued += store.enqueue([t for t in {normalize_text(d) for d in definitions if d} if needs_translation(t)],
++                            PRIORITY_DEFINITION)
++    queued += store.enqueue([t for t in names if needs_translation(t)], PRIORITY_NAME)
++    return queued
++
++
++def translate_pending(store, client, max_chars=None, margin=2000, batch_size=50, fetch=500):
++    """Translate pending strings; with DeepL stop before its monthly limit, with NLLB only max_chars applies.
++
++    Returns (strings translated, characters translated, why it stopped).
++    """
++    if hasattr(client, "usage"):
++        used, limit = client.usage()
++        budget = max(0, limit - used - margin)
++    else:                                   # offline translator: no provider quota
++        budget = float("inf")
++    if max_chars is not None:
++        budget = min(budget, max_chars)
++    provider = getattr(client, "provider", "deepl")
++    done = chars = 0
++    while True:
++        rows = store.pending(fetch)
++        if not rows:
++            return done, chars, "queue is empty"
++        sendable, skipped_for_budget = [], False
++        for source_hash, text in rows:
++            if chars + sum(len(t) for _, t in sendable) + len(text) > budget:
++                skipped_for_budget = True
++                break
++            sendable.append((source_hash, text))
++        if not sendable:
++            return done, chars, "character budget exhausted"
++        order = {t: h for h, t in sendable}
++        for batch in make_batches([t for _, t in sendable], max_items=batch_size):
++            hashes = [order[t] for t in batch]
++            try:
++                translated = client.translate(batch)
++            except QuotaExceeded:
++                return done, chars, "DeepL limit reached"
++            if len(translated) != len(batch):
++                raise RuntimeError(f"DeepL returned {len(translated)} translations for {len(batch)} texts")
++            store.save([(h, out, lang) for h, (out, lang) in zip(hashes, translated)], provider=provider)
++            done += len(batch)
++            chars += sum(len(t) for t in batch)
++        if skipped_for_budget:
++            return done, chars, "character budget exhausted"
++
++
++def main():
++    parser = argparse.ArgumentParser(description="Translate queued GEM text into Russian")
++    parser.add_argument("--provider", choices=("nllb", "deepl"),
++                        default=os.environ.get("TRANSLATION_PROVIDER", "nllb"))
++    parser.add_argument("--max-chars", type=int, help="cap on characters sent in this run")
++    parser.add_argument("--dry-run", action="store_true", help="only show what is queued, do not call DeepL")
++    args = parser.parse_args()
++
++    store = PgStore()
++    stats = store.stats()
++    for status, (count, chars) in sorted(stats.items()):
++        print(f"{status:8} {count:8} strings {chars:10} characters")
++    if args.dry_run:
++        return
++    if args.provider == "nllb":
++        client = NllbClient()
++    else:
++        client = DeepLClient(os.environ.get("DEEPL_API_KEY", ""))
++        used, limit = client.usage()
++        print(f"DeepL usage this period: {used}/{limit} characters")
++    done, chars, reason = translate_pending(store, client, max_chars=args.max_chars)
++    print(f"Translated {done} strings ({chars} characters). Stopped: {reason}")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tests/test_gem_workbook.py b/tests/test_gem_workbook.py
+new file mode 100644
+index 0000000..13e76b3
+--- /dev/null
++++ b/tests/test_gem_workbook.py
+@@ -0,0 +1,190 @@
++"""Tests for gem_workbook on small synthetic workbooks that copy the layouts seen in real GEM files."""
++import sys
++from pathlib import Path
++
++import pytest
++from openpyxl import Workbook
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
++
++from gem_workbook import (ACRONYMS, DATA, METADATA, analyze_workbook, classify_sheet,  # noqa: E402
++                          detect_header_row, release_hint, schema_drift, schema_snapshot, tracker_slug)
++
++
++def make(path, sheets):
++    book = Workbook()
++    book.remove(book.active)
++    for name, rows in sheets.items():
++        sheet = book.create_sheet(name)
++        for row in rows:
++            sheet.append(row)
++    book.save(path)
++    return path
++
++
++@pytest.mark.parametrize("name,role", [
++    ("About", METADATA), ("README", METADATA), ("Metadata", METADATA), ("Data dictionary", METADATA),
++    ("Data Dictionary", METADATA), ("column dictionary", METADATA), ("Column Key", METADATA),
++    ("About Coal plants", METADATA), ("Introduction & Terminology", METADATA),
++    ("Acronyms", ACRONYMS), ("Units", DATA), ("Data", DATA), ("Non-closed mines", DATA),
++    ("Power facilities", DATA),
++])
++def test_sheet_roles(name, role):
++    assert classify_sheet(name) == role
++
++
++def test_header_row_skips_title_lines_and_accepts_year_columns():
++    title_lines = [(1, ["Finance Data (July 2026)"]), (3, ["Some note"]),
++                   (8, ["Financier", "Type", "Country"]), (9, ["Bank", "Public", "US"])]
++    assert detect_header_row(title_lines) == 8
++    years = [(1, ["GEM plant ID", "Name", "Type", 2019.0, 2020.0, 2021.0]), (2, ["P1", "A", "x", 1, 2, 3])]
++    assert detect_header_row(years) == 1
++
++
++def test_column_table_with_units_and_status_definitions(tmp_path):
++    path = make(tmp_path / "Global-Solar-Power-Tracker-February-2026.xlsx", {
++        "About": [
++            ["Global Solar Power Tracker - February 2026"],
++            ["Copyright © Global Energy Monitor. Distributed under CC BY 4.0"],
++            ["Contact: Someone, Project Manager"],
++            [],
++            ["Definitions"],
++            ["Column", "Full Name", "Notes"],
++            ["Status", "operating", "Commercial operation date achieved."],
++            ["Status", "retired", "Dismantled."],
++            [],
++            ["Columns"],
++            ["Column Name", "Units", "Definition", "Notes"],
++            ["Country/Area", "n/a", "Country the project is in", ""],
++            ["Capacity (MW)", "Megawatt (MW)", "Nameplate capacity", ""],
++        ],
++        "Data": [["Country/Area", "Capacity (MW)", "Status"], ["Chile", 10, "operating"]],
++    })
++    model = analyze_workbook(path)
++    fields = {e.name: e for e in model.fields()}
++    assert fields["Capacity (MW)"].units == "Megawatt (MW)"
++    assert fields["Capacity (MW)"].definition == "Nameplate capacity"
++    values = [(e.parent_field, e.name) for e in model.entries if e.entry_type == "value"]
++    assert ("Status", "operating") in values and ("Status", "retired") in values
++    assert model.info["title"].startswith("Global Solar Power Tracker")
++    assert model.info["license"].startswith("Copyright")
++    assert model.tracker_slug == "global_solar_power_tracker" and model.release_hint == "February 2026"
++
++
++def test_tab_scoped_dictionary_and_shifted_columns(tmp_path):
++    path = make(tmp_path / "Iron unit data - Tracker - September 2026 (V1).xlsx", {
++        "Metadata": [
++            ['"Blast furnaces" tab'],
++            ["Column name", "Description"],
++            ["GEM unit ID", "Unique unit id"],
++            [],
++            ['"Relinings" tab'],
++            ["Column name", "Description"],
++            ["GEM unit ID", "Unit id used for relining"],
++        ],
++        "Blast furnaces": [["GEM unit ID"], ["U1"]],
++        "Relinings": [["GEM unit ID"], ["U1"]],
++    })
++    defs = {(e.data_sheet, e.definition) for e in analyze_workbook(path).fields()}
++    assert ("Blast furnaces", "Unique unit id") in defs
++    assert ("Relinings", "Unit id used for relining") in defs
++    # shifted one column to the right by merged cells
++    shifted = make(tmp_path / "Chem.xlsx", {
++        "Metadata": [[None, '"Plant Data" tab'], [None, "Column Name", "Description"],
++                     [None, "GEM Plant ID", "Unique plant id"]],
++        "Plant Data": [["GEM Plant ID"], ["P1"]],
++    })
++    assert [e.definition for e in analyze_workbook(shifted).fields()] == ["Unique plant id"]
++
++
++def test_value_and_field_are_told_apart_by_real_headers(tmp_path):
++    path = make(tmp_path / "t.xlsx", {
++        "README": [["Dictionary (Mines)"], ["Column Name", "Definition", "Notes"],
++                   ["Status", "Lifecycle stage", ""], ["Operating", "Coal is being removed", ""],
++                   ["Mine Name", "Name of the mine", ""]],
++        "Mines": [["Status", "Mine Name"], ["Operating", "A"]],
++    })
++    model = analyze_workbook(path)
++    assert {e.name for e in model.fields()} == {"Status", "Mine Name"}
++    assert [(e.parent_field, e.name) for e in model.entries if e.entry_type == "value"] == [("Status", "Operating")]
++
++
++def test_column_options_block_and_loose_names(tmp_path):
++    path = make(tmp_path / "t.xlsx", {
++        "About": [['"Status" column options', "Notes"], ["announced", "Publicly reported"], [],
++                  ["Column name", "Units", "Definition"], ["Owner", "n/a", "Company that owns the unit"]],
++        "Data": [["Status", "Owner(s)"], ["announced", "X"]],
++    })
++    model = analyze_workbook(path)
++    assert [(e.parent_field, e.name) for e in model.entries if e.entry_type == "value"] == [("Status", "announced")]
++    assert [e.name for e in model.fields()] == ["Owner"] or [e.name for e in model.fields()] == ["Owner(s)"]
++
++
++def test_definition_inherited_by_sibling_sheet_is_marked(tmp_path):
++    path = make(tmp_path / "t.xlsx", {
++        "README": [["Dictionary (Non-closed mines)"], ["Column Name", "Definition"], ["Mine Name", "Name"]],
++        "Non-closed mines": [["Mine Name"], ["A"]],
++        "Closed mines": [["Mine Name"], ["B"]],
++    })
++    model = analyze_workbook(path)
++    inherited = [e for e in model.fields() if e.data_sheet == "Closed mines"]
++    assert inherited and inherited[0].inherited_from == "Non-closed mines"
++    assert model.coverage()["Closed mines"]["missing"] == []
++
++
++def test_portal_style_about_sheets_scope_to_following_data(tmp_path):
++    path = make(tmp_path / "Portal.xlsx", {
++        "About Coal": [["Column name", "Definition"], ["Plant name", "Coal plant"]],
++        "Coal data": [["Plant name"], ["A"]],
++        "About Wind": [["Column name", "Definition"], ["Plant name", "Wind farm"]],
++        "Wind data": [["Plant name"], ["B"]],
++    })
++    by_sheet = {e.data_sheet: e.definition for e in analyze_workbook(path).fields()}
++    assert by_sheet == {"Coal data": "Coal plant", "Wind data": "Wind farm"}
++
++
++def test_undocumented_columns_are_reported_not_fatal(tmp_path):
++    path = make(tmp_path / "t.xlsx", {
++        "Data dictionary": [["Column", "Description"], ["A", "first"]],
++        "Data": [["A", "B"], [1, 2]],
++    })
++    assert analyze_workbook(path).coverage()["Data"] == {"columns": 2, "defined": 1, "missing": ["B"]}
++
++
++def test_tracker_identity_ignores_release_words():
++    assert tracker_slug("Global-Coal-Plant-Tracker-July-2026.xlsx") == tracker_slug("Global Coal Plant Tracker January 2025.xlsx")
++    assert tracker_slug("Global Coal Mine Tracker, August 2026.xlsx") == "global_coal_mine_tracker"
++    assert tracker_slug("Global-Coal-Mine-Tracker-September-2024-Supplement-v2.xlsx") != "global_coal_mine_tracker"
++    assert release_hint("Global-Wind-Power-Tracker-February-2026.xlsx") == "February 2026"
++
++
++def test_schema_drift_between_releases():
++    old = {"Data": ["A", "B", "C"], "Closed": ["A"]}
++    new = {"Data": ["A", "b", "D"], "Extra": ["X"]}
++    kinds = {(f["kind"], f["sheet"]) for f in schema_drift(new, old)}
++    assert kinds == {("sheet_added", "Extra"), ("sheet_removed", "Closed"), ("columns_changed", "Data")}
++    changed = next(f for f in schema_drift(new, old) if f["kind"] == "columns_changed")
++    assert changed["added"] == ["D"] and changed["removed"] == ["C"]       # 'B' vs 'b' is not a change
++    assert schema_drift(old, old) == []
++    assert schema_drift({"Data": ["B", "A"]}, {"Data": ["A", "B"]}) == [{"kind": "columns_reordered", "sheet": "Data"}]
++
++
++REAL = Path("/home/claude/gem-data")
++
++
++@pytest.mark.skipif(not REAL.exists(), reason="real GEM workbooks not available")
++@pytest.mark.parametrize("pattern,expected_slug,expected_header", [
++    ("Global-Coal-Plant-Tracker-July-2026.xlsx", "global_coal_plant_tracker", {"Units": 1}),
++    ("Global Coal Project Finance Tracker_August 2026_*.xlsx", "global_coal_project_finance_tracker", {"Data": 8}),
++    ("Plant-level data - Global Iron and Steel*.xlsx", "plant_level_global_iron_and_steel_tracker", {"Plant production": 1}),
++    ("GEM-GGIT-Gas-Pipelines-2026-10.xlsx", "gem_ggit_gas_pipelines", {"Data": 1}),
++])
++def test_real_workbooks(pattern, expected_slug, expected_header):
++    path = next(REAL.glob(pattern))
++    model = analyze_workbook(path)
++    assert model.tracker_slug == expected_slug
++    headers = {s.name: s.header_row for s in model.data_sheets()}
++    for name, row in expected_header.items():
++        assert headers[name] == row
++    assert model.info.get("license")
++    assert schema_drift(schema_snapshot(model), schema_snapshot(model)) == []
+diff --git a/tests/test_translation.py b/tests/test_translation.py
+new file mode 100644
+index 0000000..4f75899
+--- /dev/null
++++ b/tests/test_translation.py
+@@ -0,0 +1,210 @@
++import sys
++from pathlib import Path
++
++import pytest
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
++
++from translation import (DeepLClient, QuotaExceeded, collect_translatable, make_batches,  # noqa: E402
++                         needs_translation, text_hash, translate_pending)
++
++
++@pytest.mark.parametrize("text,expected", [
++    ("微山金源煤矿", True), ("Central Térmica 9 de Julio", True), ("مصنع الشركة", True),
++    ("Угольная шахта", False), ("Шахта Mine 1", True), ("", False), (None, False), ("--", False),
++    ("123", False), ("https://www.gem.wiki/A", False), ("A", False),
++])
++def test_needs_translation(text, expected):
++    assert needs_translation(text) is expected
++
++
++def test_hash_ignores_spacing_and_unicode_form():
++    assert text_hash("Café ") == text_hash("Cafe\u0301")
++
++
++def test_collect_only_local_language_columns():
++    columns = ["mine_name", "mine_name_non_eng", "owners_non_eng"]
++    headers = ["Mine Name", "Mine Name (Non-ENG)", "Owners (Non-ENG)"]
++    records = [{"mine_name": "Weishan", "mine_name_non_eng": "微山金源煤矿", "owners_non_eng": "Шахта"},
++               {"mine_name": "X", "mine_name_non_eng": "微山金源煤矿", "owners_non_eng": ""}]
++    assert collect_translatable(columns, headers, records) == {"微山金源煤矿"}
++
++
++def test_batches_respect_item_and_size_limits():
++    texts = [f"t{i}" for i in range(120)]
++    batches = list(make_batches(texts, max_items=50))
++    assert [len(b) for b in batches] == [50, 50, 20]
++    assert len(list(make_batches(["a" * 10] * 5, max_items=50, max_chars=25))) == 3
++
++
++class Response:
++    def __init__(self, status, payload=None):
++        self.status_code, self._payload, self.text = status, payload or {}, ""
++
++    def json(self):
++        return self._payload
++
++
++class Session:
++    def __init__(self, *responses):
++        self.responses, self.calls = list(responses), []
++
++    def _next(self, url, **kwargs):
++        self.calls.append((url, kwargs))
++        return self.responses.pop(0)
++
++    get = post = _next
++
++
++def test_client_picks_free_endpoint_and_retries_throttling():
++    session = Session(Response(429), Response(200, {"translations": [{"text": "привет", "detected_source_language": "EN"}]}))
++    client = DeepLClient("abc:fx", session=session, sleep=lambda s: None)
++    assert client.base == "https://api-free.deepl.com"
++    assert client.translate(["hello"]) == [("привет", "en")]
++    assert session.calls[0][1]["json"] == {"text": ["hello"], "target_lang": "RU"}
++    assert DeepLClient("abc", session=Session()).base == "https://api.deepl.com"
++
++
++def test_client_reports_quota_and_bad_key():
++    with pytest.raises(QuotaExceeded):
++        DeepLClient("k:fx", session=Session(Response(456)), sleep=lambda s: None).translate(["x"])
++    with pytest.raises(PermissionError):
++        DeepLClient("k:fx", session=Session(Response(403)), sleep=lambda s: None).usage()
++
++
++class MemoryStore:
++    def __init__(self, texts):
++        self.rows = {text_hash(t): [t, None] for t in texts}
++
++    def pending(self, limit):
++        return [(h, v[0]) for h, v in sorted(self.rows.items(), key=lambda kv: (len(kv[1][0]), kv[0])) if v[1] is None][:limit]
++
++    def save(self, results, provider="deepl"):
++        for h, text, lang in results:
++            self.rows[h][1] = text
++
++
++class FakeClient:
++    def __init__(self, used, limit, fail_after=None):
++        self._usage, self.sent, self.fail_after = (used, limit), [], fail_after
++
++    def usage(self):
++        return self._usage
++
++    def translate(self, texts):
++        if self.fail_after is not None and len(self.sent) >= self.fail_after:
++            raise QuotaExceeded()
++        self.sent.extend(texts)
++        return [(f"ru:{t}", "zh") for t in texts]
++
++
++def test_translates_everything_when_budget_allows():
++    store = MemoryStore(["微山", "矿业公司"])
++    done, chars, reason = translate_pending(store, FakeClient(0, 100000))
++    assert (done, chars, reason) == (2, 6, "queue is empty")
++    assert all(v[1] for v in store.rows.values())
++
++
++def test_stops_before_monthly_limit_and_leaves_rest_pending():
++    store = MemoryStore(["a" * 10, "b" * 10, "c" * 10])
++    client = FakeClient(used=499_970, limit=500_000)               # 30 left, margin 2000 disabled below
++    done, chars, reason = translate_pending(store, client, margin=0)
++    assert chars <= 30 and reason in ("character budget exhausted", "queue is empty")
++    client = FakeClient(used=499_000, limit=500_000)
++    store = MemoryStore(["x" * 10] * 1 + ["y" * 10, "z" * 10])
++    done, chars, reason = translate_pending(store, client, margin=2000)
++    assert done == 0 and reason == "character budget exhausted"       # margin larger than what is left
++
++
++def test_run_cap_and_quota_error_are_graceful():
++    store = MemoryStore(["a" * 10, "b" * 10, "c" * 10])
++    done, chars, reason = translate_pending(store, FakeClient(0, 10**6), max_chars=20)
++    assert chars == 20 and reason == "character budget exhausted"
++    store = MemoryStore(["a", "bb"])
++    done, chars, reason = translate_pending(store, FakeClient(0, 10**6, fail_after=0))
++    assert done == 0 and reason == "DeepL limit reached"
++
++
++# --- NLLB (offline) ---------------------------------------------------------------------------
++
++from translation import NllbClient, detect_source_lang  # noqa: E402
++
++
++@pytest.mark.parametrize("text,code", [
++    ("微山金源煤矿", "zho_Hans"), ("مصنع الشركة", "arb_Arab"), ("いわき発電所", "jpn_Jpan"),
++    ("화력발전소", "kor_Hang"), ("Central Térmica Ñuble", "spa_Latn"), ("Usina São João", "por_Latn"),
++    ("Santrali Şişecam", "tur_Latn"), ("Kraftwerk Weißenborn", "deu_Latn"), ("Baghlan power station", "eng_Latn"),
++])
++def test_source_language_from_script(text, code):
++    assert detect_source_lang(text) == code
++
++
++class FakeTokenizer:
++    def __init__(self, lang):
++        self.lang = lang
++
++    def encode(self, text):
++        return [text]
++
++    def convert_ids_to_tokens(self, ids):
++        return [f"{self.lang}:{i}" for i in ids]
++
++    def convert_tokens_to_ids(self, tokens):
++        return list(tokens)
++
++    def decode(self, ids):
++        return " ".join(ids)
++
++
++class FakeOutput:
++    def __init__(self, tokens):
++        self.hypotheses = [tokens]
++
++
++class FakeCt2:
++    def __init__(self):
++        self.calls = []
++
++    def translate_batch(self, sources, target_prefix, **kwargs):
++        self.calls.append((sources, target_prefix, kwargs))
++        # echo the source tokens behind the language code NLLB puts first
++        return [FakeOutput(["rus_Cyrl"] + [f"RU({t})" for t in source]) for source in sources]
++
++
++def test_nllb_groups_by_language_keeps_order_and_forces_russian():
++    ct2 = FakeCt2()
++    client = NllbClient(translator=ct2, tokenizer_for=FakeTokenizer)
++    out = client.translate(["微山", "Planta Ñuble", "汉字", "Baghlan"])
++    assert [lang for _, lang in out] == ["zho_Hans", "spa_Latn", "zho_Hans", "eng_Latn"]
++    assert out[0][0] == "RU(zho_Hans:微山)" and out[3][0] == "RU(eng_Latn:Baghlan)"
++    assert all(prefix == [["rus_Cyrl"]] * len(prefix) for _, prefix, _ in ct2.calls)
++    assert len(ct2.calls) == 3                       # one batch per source language
++
++
++class OfflineStore:
++    def __init__(self, rows):
++        self.rows, self.saved, self.provider = list(rows), [], None
++
++    def pending(self, limit):
++        return self.rows[:limit]
++
++    def save(self, results, provider="deepl"):
++        self.saved += results
++        self.provider = provider
++        done = {h for h, _, _ in results}
++        self.rows = [r for r in self.rows if r[0] not in done]
++
++
++def test_translate_pending_with_offline_client_has_no_quota_and_records_provider():
++    store = OfflineStore([("h1", "微山"), ("h2", "Baghlan")])
++    client = NllbClient(translator=FakeCt2(), tokenizer_for=FakeTokenizer)
++    done, chars, reason = translate_pending(store, client)
++    assert (done, reason) == (2, "queue is empty")
++    assert store.provider == "nllb" and len(store.saved) == 2
++
++
++def test_translate_pending_respects_max_chars_for_offline_client():
++    store = OfflineStore([("h1", "微山金源"), ("h2", "汉字汉字汉字")])
++    client = NllbClient(translator=FakeCt2(), tokenizer_for=FakeTokenizer)
++    done, chars, reason = translate_pending(store, client, max_chars=5)
++    assert done == 1 and reason == "character budget exhausted"
