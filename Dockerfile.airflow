@@ -4,11 +4,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends openjdk-17-jre-
 USER airflow
 ARG AIRFLOW_VERSION=2.10.5
 ARG PYTHON_VERSION=3.10
-RUN pip install --no-cache-dir \
+ENV PIP_DEFAULT_TIMEOUT=120
+RUN pip install --no-cache-dir --retries 5 --timeout 120 \
   "apache-airflow==${AIRFLOW_VERSION}" \
   "apache-airflow-providers-apache-spark==5.0.0" \
   "pyspark==3.5.4" \
   "delta-spark==3.3.2" \
   "openpyxl==3.1.5" \
   "psycopg2-binary==2.9.10" \
+  "boto3" \
   --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-${PYTHON_VERSION}.txt"

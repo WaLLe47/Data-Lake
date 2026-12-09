@@ -1,98 +1,345 @@
 <!doctype html>
 <html lang="ru">
 <head>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Energy Data Lake</title>
-  <style>
-    :root{font-family:Inter,"Segoe UI",Arial,sans-serif;color:#19382f;background:#f4f7f5;font-synthesis:none}*{box-sizing:border-box}body{margin:0;min-width:320px}.shell{max-width:1240px;margin:auto;padding:0 28px}
-    header{height:72px;background:#fff;border-bottom:1px solid #e5ece8}.header-inner{height:100%;display:flex;align-items:center;justify-content:space-between}.brand{display:flex;align-items:center;gap:11px;font-weight:750;letter-spacing:-.3px}.brand-mark{width:35px;height:35px;border-radius:11px;background:#176b55;color:#fff;display:grid;place-items:center;font-size:12px;letter-spacing:-.5px}.health{display:flex;align-items:center;gap:8px;color:#697b73;font-size:12px}.dot{width:8px;height:8px;border-radius:50%;background:#9aa9a2}.dot.ok{background:#25a36f;box-shadow:0 0 0 3px #e1f3e9}
-    main{padding-top:26px;padding-bottom:50px}.topline{display:flex;justify-content:space-between;align-items:end;margin-bottom:18px}.topline h1{font-size:25px;letter-spacing:-.6px;margin:0}.topline p{font-size:13px;color:#7b8b83;margin:6px 0 0}.tabs{display:flex;gap:5px;background:#eaf0ec;border-radius:11px;padding:4px}.tab{border:0;background:transparent;color:#718178;border-radius:8px;height:34px;padding:0 14px;font-size:12px;font-weight:650;cursor:pointer}.tab.active{background:#fff;color:#176b55;box-shadow:0 1px 4px #20483712}
-    .page{display:none}.page.active{display:block}.grid{display:grid;grid-template-columns:1fr 1fr;gap:15px}.card{background:#fff;border:1px solid #e4ebe7;border-radius:15px;padding:20px;box-shadow:0 5px 18px #1c453608}.card h2{font-size:15px;margin:0 0 15px;letter-spacing:-.2px}.card-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}.card-head h2{margin:0}.label{display:block;font-size:11px;font-weight:650;color:#64766e;margin:0 0 7px}.form-row{display:flex;gap:9px;align-items:center}select,input[type=file],input[type=text]{height:42px;min-width:0;flex:1;width:100%;border:1px solid #d8e2dc;border-radius:9px;background:#fff;color:#29453c;padding:0 11px;font:inherit;font-size:12px}input[type=file]{padding:8px;font-size:11px}button.action{height:42px;border:0;border-radius:9px;background:#176b55;color:#fff;padding:0 16px;font:inherit;font-size:12px;font-weight:650;cursor:pointer;white-space:nowrap}button.action:hover{background:#105843}button.action:disabled{opacity:.55;cursor:wait}.hint{font-size:11px;color:#87948d;line-height:1.5;margin-top:9px}.message{min-height:16px;margin-top:8px;color:#a65a37;font-size:11px;line-height:1.4}
-    .runs-card{margin-top:16px;padding:0;overflow:hidden}.runs-head{padding:18px 20px 12px;display:flex;align-items:center;justify-content:space-between}.runs-head h2{margin:0}.count{border-radius:30px;background:#f0f5f2;color:#708078;font-size:10px;padding:6px 9px}.run-list{padding:0 20px 10px}.run{border-top:1px solid #edf1ee;padding:13px 0}.run-main{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:center}.filename{font-size:12px;font-weight:650;line-height:1.4;overflow-wrap:anywhere}.run-date{font-size:10px;color:#8a9992;margin-top:3px}.run-meta{display:flex;align-items:center;gap:10px;white-space:nowrap}.rows{font-size:11px;color:#687a72}.badge{font-size:10px;font-weight:650;border-radius:30px;padding:6px 9px;background:#edf2ef;color:#62746b;white-space:nowrap}.badge.succeeded{background:#e4f4ea;color:#217248}.badge.failed{background:#fae9e5;color:#a44737}.badge.running{background:#fff3d9;color:#8b6417}.badge.queued{background:#eaf0fa;color:#45638e}
-    details.results{margin:9px 0 1px}details.results>summary,details.error>summary{cursor:pointer;list-style:none;color:#176b55;font-size:11px;font-weight:650;width:max-content}details.results>summary::-webkit-details-marker,details.error>summary::-webkit-details-marker{display:none}.result-grid{display:grid;grid-template-columns:66px 1fr;gap:8px 11px;margin-top:10px;padding:11px;background:#f7f9f8;border:1px solid #edf1ee;border-radius:10px}.layer{font-size:9px;letter-spacing:.5px;font-weight:750;color:#819088;padding-top:4px}.file-links{display:flex;flex-wrap:wrap;gap:6px}.file-links a{display:inline-flex;align-items:center;gap:6px;text-decoration:none;background:#fff;border:1px solid #e4ebe7;border-radius:7px;color:#286651;padding:6px 8px;font-size:10px;max-width:100%;overflow-wrap:anywhere}.file-links a:hover{border-color:#9fc4b2;background:#f3faf6}.file-links a span{color:#899990}.no-results,.error{font-size:11px;color:#7b8982;line-height:1.45}.error{color:#a34b3c;margin-top:8px;overflow-wrap:anywhere}
-    .filters{display:flex;gap:10px;align-items:end;flex-wrap:wrap}.filters .field{min-width:150px;flex:1}.filters .field.search{min-width:190px}.filters select,.filters input{height:38px}.filters button{height:38px}.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:14px 0}.kpi{background:#fff;border:1px solid #e4ebe7;border-radius:13px;padding:16px 17px}.kpi-label{font-size:11px;color:#819088}.kpi-value{font-size:24px;font-weight:750;letter-spacing:-.8px;margin-top:7px;color:#1d4c3d}.kpi-note{font-size:10px;color:#98a49e;margin-top:4px}.dash-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}.chart-card{background:#fff;border:1px solid #e4ebe7;border-radius:14px;padding:18px}.chart-card h2{font-size:13px;margin:0 0 15px}.bars{display:flex;flex-direction:column;gap:10px}.bar-row{display:grid;grid-template-columns:minmax(80px,145px) 1fr 45px;gap:9px;align-items:center;font-size:10px;color:#687a72}.bar-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.bar-track{height:8px;border-radius:8px;background:#eef3f0;overflow:hidden}.bar-fill{height:100%;border-radius:8px;background:linear-gradient(90deg,#176b55,#76b197)}.bar-count{text-align:right;color:#395d4f;font-variant-numeric:tabular-nums}.dash-note{font-size:10px;color:#89978f;margin-top:12px}.empty{text-align:center;padding:30px 10px;color:#819088;font-size:12px}
-    .table-toolbar{display:grid;grid-template-columns:minmax(220px,1.3fr) minmax(160px,.8fr) minmax(160px,.8fr) auto;gap:9px;align-items:end}.table-toolbar select,.table-toolbar input{height:40px}.table-wrap{overflow:auto;max-height:64vh;border:1px solid #e8eeea;border-radius:10px;margin-top:14px}table.data{border-collapse:separate;border-spacing:0;min-width:100%;font-size:11px;white-space:nowrap}table.data th{position:sticky;top:0;background:#f4f8f5;color:#62756c;text-align:left;font-size:10px;font-weight:700;padding:10px;border-bottom:1px solid #e3ebe6;z-index:1}table.data td{padding:9px 10px;border-bottom:1px solid #eff3f0;color:#385248;max-width:280px;overflow:hidden;text-overflow:ellipsis}table.data tr:hover td{background:#f8fbf9}.table-foot{display:flex;justify-content:space-between;align-items:center;margin-top:11px;font-size:10px;color:#819088}.pager{display:flex;gap:7px}.pager button{height:31px;border:1px solid #dce6e0;border-radius:7px;background:#fff;color:#426653;padding:0 11px;font:inherit;cursor:pointer}.pager button:disabled{opacity:.45;cursor:default}.subtle{font-size:10px;color:#98a49d}.footer-note{font-size:10px;color:#a0aba5;text-align:center;margin-top:20px}
-    @media(max-width:850px){.shell{padding:0 17px}.kpis{grid-template-columns:repeat(2,1fr)}.table-toolbar{grid-template-columns:1fr 1fr}.table-toolbar .table-select{grid-column:1/-1}}
-    @media(max-width:600px){header{height:64px}.topline{display:block}.topline h1{font-size:22px}.tabs{margin-top:13px;width:max-content}.tab{padding:0 10px}.grid,.dash-grid{grid-template-columns:1fr}.run-main{grid-template-columns:1fr auto}.run-meta{gap:6px}.rows{display:none}.card{padding:16px}.runs-card{padding:0}.runs-head{padding:16px 16px 11px}.run-list{padding:0 16px 8px}.form-row{align-items:stretch}.result-grid{grid-template-columns:55px 1fr}.bar-row{grid-template-columns:95px 1fr 37px}}
-    @media(max-width:430px){.form-row{flex-direction:column}.form-row button{width:100%}.health{font-size:10px}.brand{font-size:13px}.table-toolbar{grid-template-columns:1fr}.table-toolbar .table-select{grid-column:auto}.kpi{padding:13px}.kpi-value{font-size:21px}}
-  </style>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Дашборд — Energy Data Lake</title>
+<style>
+  :root{
+    --navy:#063462; --ink:#1c3c50; --blue:#1f597d; --sky:#9dd1ff; --lime:#a9e44d;
+    --gold:#b57f02; --green:#239036; --violet:#7b39b7;
+    --bg:#f2f6fa; --card:#fff; --line:#dfe8f0; --muted:#6b8394; --soft:#eef4fa;
+    font-family:Inter,"Segoe UI",Arial,sans-serif;color:var(--ink);background:var(--bg)
+  }
+  *{box-sizing:border-box}body{margin:0;min-width:320px}.shell{max-width:1380px;margin:auto;padding:0 26px}
+  header{height:64px;background:var(--navy);color:#fff}.header-inner{height:100%;display:flex;align-items:center;justify-content:space-between;gap:16px}
+  .brand{display:flex;align-items:center;gap:11px;font-weight:700}
+  .brand-mark{width:34px;height:34px;border-radius:9px;background:var(--lime);color:var(--navy);display:grid;place-items:center;font-size:12px;font-weight:800}
+  nav.top{display:flex;gap:6px}.top a{color:#cfe1f2;text-decoration:none;font-size:12px;font-weight:600;padding:8px 12px;border-radius:7px}
+  .top a.active{background:#0d4a83;color:#fff}.top a:hover{background:#0d4a83}
+  .health{display:flex;align-items:center;gap:7px;color:#b9d2e6;font-size:11px}
+  .dot{width:8px;height:8px;border-radius:50%;background:#7f97a8}.dot.ok{background:var(--lime)}
+  main{padding:20px 0 60px}.page{display:none}.page.active{display:block}
+  .toolbar{display:flex;align-items:end;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+  .toolbar .field{min-width:220px}.toolbar .field.small{min-width:180px}
+  label.label{display:block;font-size:10px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;color:var(--muted);margin:0 0 6px}
+  select,input[type=text],input[type=file]{height:38px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink);padding:0 10px;font:inherit;font-size:12px;min-width:0;width:100%}
+  button.action{height:38px;border:0;border-radius:8px;background:var(--navy);color:#fff;padding:0 16px;font:inherit;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap}
+  button.action:hover{background:#0a4a86}button.action:disabled{opacity:.5;cursor:wait}
+  .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:14px}
+  .kpi{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px;box-shadow:0 1px 3px #0b2d4d10}
+  .kpi-label{font-size:11px;color:var(--muted)}
+  .kpi-value{font-size:26px;font-weight:750;letter-spacing:-.8px;margin-top:6px;color:var(--navy)}
+  .kpi-note{font-size:10px;color:#92a6b4;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px;box-shadow:0 1px 3px #0b2d4d10}
+  .card h2{font-size:13px;margin:0 0 2px}
+  .card .sub{font-size:10px;color:var(--muted);margin:0 0 12px}
+  .card-head{display:flex;justify-content:space-between;align-items:start;margin-bottom:6px}
+  .donut-wrap{display:flex;align-items:center;gap:16px}
+  .legend{display:flex;flex-direction:column;gap:7px;font-size:11px;min-width:0;flex:1}
+  .legend-row{display:flex;align-items:center;gap:8px;min-width:0}
+  .legend-dot{width:9px;height:9px;border-radius:3px;flex:none}
+  .legend-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;color:#3c586a}
+  .legend-count{font-variant-numeric:tabular-nums;color:var(--muted)}
+  svg.chart{display:block;width:100%;height:auto}
+  .quality{display:flex;gap:18px;flex-wrap:wrap;font-size:12px;color:#3c586a}
+  .quality b{color:var(--navy);font-size:16px;display:block}
+  .badge{font-size:10px;font-weight:700;border-radius:20px;padding:5px 9px;background:var(--soft);color:var(--blue);white-space:nowrap}
+  .badge.succeeded{background:#e6f5e9;color:#1d7a2f}.badge.failed{background:#fbe9e6;color:#a44737}
+  .badge.running,.badge.queued{background:#fff4d6;color:#8a6410}
+  .runs{display:flex;flex-direction:column}
+  .run{border-top:1px solid var(--soft);padding:12px 0;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:center}
+  .run:first-child{border-top:0}
+  .run .name{font-size:12px;font-weight:650;overflow-wrap:anywhere}
+  .run .meta{font-size:10px;color:var(--muted);margin-top:3px}
+  .run .right{display:flex;align-items:center;gap:10px;white-space:nowrap}
+  .msg{font-size:11px;color:var(--gold);margin-top:8px;min-height:14px}
+  .table-toolbar{display:grid;grid-template-columns:minmax(240px,1.3fr) minmax(160px,.8fr) minmax(160px,.8fr) auto;gap:9px;align-items:end}
+  .table-wrap{overflow:auto;max-height:62vh;border:1px solid var(--line);border-radius:9px;margin-top:12px}
+  table.data{border-collapse:collapse;width:100%;font-size:11px;white-space:nowrap}
+  table.data th{position:sticky;top:0;background:var(--soft);color:#5d7485;text-align:left;font-size:10px;padding:9px;border-bottom:1px solid var(--line);z-index:1}
+  table.data td{padding:8px 9px;border-bottom:1px solid #f0f4f8;color:#33505f;max-width:280px;overflow:hidden;text-overflow:ellipsis}
+  table.data tr:hover td{background:#f8fbfe}
+  .foot{display:flex;justify-content:space-between;align-items:center;margin-top:10px;font-size:10px;color:var(--muted)}
+  .pager{display:flex;gap:7px}.pager button{height:30px;border:1px solid var(--line);border-radius:7px;background:#fff;color:var(--blue);padding:0 12px;font:inherit;font-size:11px;cursor:pointer}
+  .pager button:disabled{opacity:.4;cursor:default}
+  .empty{text-align:center;padding:26px 10px;color:var(--muted);font-size:12px}
+  @media(max-width:900px){.kpis{grid-template-columns:1fr 1fr}.grid{grid-template-columns:1fr}.table-toolbar{grid-template-columns:1fr 1fr}}
+  @media(max-width:560px){.kpis{grid-template-columns:1fr}.header-inner{flex-wrap:wrap;height:auto;padding:10px 0}.toolbar .field{min-width:100%}}
+</style>
 </head>
 <body>
-  <header><div class="shell header-inner"><div class="brand"><div class="brand-mark">EDL</div><span>Energy Data Lake</span></div><div class="health"><span class="dot" id="health-dot"></span><span id="health">Подключение…</span></div></div></header>
-  <main class="shell">
-    <div class="topline"><div><h1>Каталог данных</h1><p>Таблицы, загрузки и аналитика GEM</p></div><nav class="tabs"><button class="tab active" data-page="dashboard">Обзор</button><button class="tab" data-page="tables">Таблицы</button><button class="tab" data-page="loads">Загрузки</button></nav></div>
+<header><div class="shell header-inner">
+  <div class="brand"><div class="brand-mark">EDL</div><span>Energy Data Lake</span></div>
+  <nav class="top"><a class="active" href="/">Дашборд</a><a href="/admin">Загрузка</a></nav>
+  <div class="health"><span class="dot" id="health-dot"></span><span id="health">Подключение…</span></div>
+</div></header>
+<main class="shell">
 
-    <section class="page active" id="page-dashboard">
+  <section class="page active" id="page-dashboard">
+    <div class="toolbar">
+      <div class="field"><label class="label" for="ds">Набор данных</label><select id="ds"></select></div>
+      <div class="field small"><label class="label" for="sh">Лист</label><select id="sh"></select></div>
+      <button class="action" id="refresh">Обновить</button>
+      <span class="badge" id="last-run">—</span>
+    </div>
+    <div class="kpis" id="kpis"></div>
+    <div class="grid">
       <div class="card">
-        <div class="card-head"><h2>Угольные шахты</h2><span class="subtle" id="dash-source"></span></div>
-        <div class="filters">
-          <div class="field"><label class="label" for="dash-country">Страна</label><select id="dash-country"><option value="">Все страны</option></select></div>
-          <div class="field"><label class="label" for="dash-status">Статус шахты</label><select id="dash-status"><option value="">Все статусы</option></select></div>
-          <button class="action" id="dash-apply">Применить</button>
-        </div>
+        <div class="card-head"><div><h2>Структура</h2><p class="sub" id="donut-sub"></p></div></div>
+        <div class="donut-wrap"><div id="donut" style="width:46%"></div><div class="legend" id="donut-legend"></div></div>
       </div>
-      <div id="dash-message" class="empty" hidden></div>
-      <div id="dash-content">
-        <div class="kpis" id="kpis"></div>
-        <div class="dash-grid">
-          <div class="chart-card"><h2>Записи по статусу</h2><div class="bars" id="status-chart"></div></div>
-          <div class="chart-card"><h2>Шахты по странам</h2><div class="bars" id="country-chart"></div></div>
-          <div class="chart-card"><h2>Состояние закрытых площадок</h2><div class="bars" id="site-chart"></div></div>
-          <div class="chart-card"><h2>О выбранных данных</h2><div class="dash-note" id="dash-description"></div></div>
-        </div>
-      </div>
-    </section>
-
-    <section class="page" id="page-tables">
       <div class="card">
-        <div class="card-head"><h2>Просмотр таблиц</h2><span class="subtle" id="table-total"></span></div>
-        <div class="table-toolbar">
-          <div class="table-select"><label class="label" for="table-select">Набор данных и слой</label><select id="table-select"><option value="">Загружаю таблицы…</option></select></div>
-          <div><label class="label" for="table-search">Поиск по строкам</label><input type="text" id="table-search" placeholder="Введите текст"></div>
-          <div><label class="label" for="filter-column">Столбец</label><select id="filter-column"><option value="">Любой столбец</option></select></div>
-          <div><label class="label" for="filter-value">Содержит</label><input type="text" id="filter-value" placeholder="Значение"></div>
-          <button class="action" id="filter-apply">Найти</button>
-        </div>
-        <div class="table-wrap" id="table-wrap"><div class="empty">Выбери таблицу для просмотра.</div></div>
-        <div class="table-foot"><span id="table-range"></span><div class="pager"><button id="prev-page">Назад</button><button id="next-page">Дальше</button></div></div>
+        <div class="card-head"><div><h2>Динамика по годам</h2><p class="sub" id="trend-sub"></p></div></div>
+        <div id="trend"></div>
       </div>
-    </section>
+      <div class="card">
+        <div class="card-head"><div><h2>Распределение</h2><p class="sub" id="bars-sub"></p></div></div>
+        <div id="bars"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><div><h2>Год и мощность</h2><p class="sub" id="scatter-sub"></p></div></div>
+        <div id="scatter"></div>
+      </div>
+      <div class="card" style="grid-column:1/-1">
+        <div class="card-head"><div><h2>Качество данных и перевод</h2><p class="sub" id="quality-sub"></p></div></div>
+        <div class="quality" id="quality"></div>
+      </div>
+    </div>
+  </section>
 
-    <section class="page" id="page-loads">
-      <section class="grid">
-        <div class="card"><h2>Запустить обработку</h2><label class="label" for="files">Книга Excel</label><div class="form-row"><select id="files"><option>Загружаю книги…</option></select><button class="action" id="run">Запустить</button></div><div class="hint">Каждый лист станет отдельной таблицей.</div><div class="message" id="runmsg"></div></div>
-        <div class="card"><h2>Добавить книгу</h2><form id="uploadform"><label class="label" for="upload">Файл Excel (.xlsx)</label><div class="form-row"><input type="file" id="upload" accept=".xlsx" required><button class="action" id="uploadbtn">Загрузить</button></div></form><div class="message" id="uploadmsg"></div></div>
-      </section>
-      <section class="card runs-card"><div class="runs-head"><h2>Последние запуски</h2><span class="count" id="run-count">0</span></div><div class="run-list" id="runs"><div class="empty">Загружаю запуски…</div></div></section>
-    </section>
-    <div class="footer-note">Energy Data Lake · локальный MVP</div>
-  </main>
+  <section class="page" id="page-tables">
+    <div class="card">
+      <div class="card-head"><h2>Просмотр таблиц</h2><span class="badge" id="table-total"></span></div>
+      <div class="table-toolbar">
+        <div><label class="label" for="table-select">Таблица</label><select id="table-select"></select></div>
+        <div><label class="label" for="table-search">Поиск</label><input type="text" id="table-search" placeholder="Текст"></div>
+        <div><label class="label" for="filter-column">Столбец</label><select id="filter-column"><option value="">Любой</option></select></div>
+        <div><label class="label" for="filter-value">Содержит</label><input type="text" id="filter-value" placeholder="Значение"></div>
+        <button class="action" id="filter-apply">Найти</button>
+      </div>
+      <div class="toolbar" style="margin:10px 0 0;align-items:center">
+        <label class="badge" style="cursor:pointer;display:flex;align-items:center;gap:7px"><input type="checkbox" id="lang-ru" checked> Переводить на русский</label>
+        <span class="badge" id="translation-progress">перевод: —</span>
+        <a class="badge" id="download-ru" href="#" style="text-decoration:none">Скачать перевод</a>
+        <a class="badge" id="download-source" href="#" style="text-decoration:none">Скачать исходник</a>
+      </div>
+      <div class="table-wrap" id="table-wrap"><div class="empty">Выберите таблицу.</div></div>
+      <div class="foot"><span id="table-range"></span><div class="pager"><button id="prev-page">Назад</button><button id="next-page">Дальше</button></div></div>
+    </div>
+  </section>
+
+  <section class="page" id="page-loads">
+    <div class="card" style="margin-bottom:14px">
+      <div class="card-head"><div><h2>Загрузить книгу</h2><p class="sub">Файл сразу уйдёт в обработку и в хранилище</p></div></div>
+      <form id="uploadform">
+        <div class="toolbar" style="margin:0">
+          <div class="field" style="flex:1"><input type="file" id="upload" accept=".xlsx" required></div>
+          <button class="action" id="uploadbtn">Загрузить и обработать</button>
+        </div>
+      </form>
+      <div class="msg" id="uploadmsg"></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>Запуски</h2><span class="badge" id="run-count">0</span></div>
+      <div class="runs" id="runs"><div class="empty">Загрузка…</div></div>
+    </div>
+  </section>
+</main>
 <script>
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt=n=>Number(n||0).toLocaleString('ru-RU',{maximumFractionDigits:1});
+const fmtInt=n=>Number(n||0).toLocaleString('ru-RU');
 async function api(url,opts){const r=await fetch(url,opts);const j=await r.json().catch(()=>({}));if(!r.ok)throw Error(j.detail||r.statusText);return j}
+const PALETTE=['#063462','#1f597d','#9dd1ff','#a9e44d','#b57f02','#239036','#7b39b7','#4a8db7'];
 const statusNames={succeeded:'Готово',failed:'Ошибка',running:'В работе',queued:'В очереди'};
-let tables=[], selectedTable=null, tableOffset=0, tableLimit=50;
-function dateText(v){return v?new Date(v).toLocaleString('ru-RU',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}):'—'}
-function showPage(name){document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('active',b.dataset.page===name));document.querySelectorAll('.page').forEach(p=>p.classList.toggle('active',p.id===`page-${name}`));if(name==='dashboard')loadDashboard();if(name==='tables'&&!tables.length)loadTables()}
-document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>showPage(b.dataset.page));
-async function refreshFiles(){const files=await api('/api/files');const el=$('files');const previous=el.value;el.innerHTML=files.map(f=>`<option value="${esc(f.filename)}">${esc(f.filename)}${f.is_default?' · основной':''}</option>`).join('')||'<option value="">Нет книг</option>';if(files.some(f=>f.filename===previous))el.value=previous;else if(files.some(f=>f.is_default))el.value=files.find(f=>f.is_default).filename}
-function resultDetails(run){const sheets=run.sheets||[],bronze=sheets.filter(s=>s.layer==='bronze'&&s.csv_path),silver=sheets.filter(s=>s.layer==='silver'&&s.csv_path),gold=run.gold_products||[],profile=run.output_paths?.profile,oldProfile=run.output_paths?.gold&&!profile;const links=items=>items.map(s=>`<a href="/api/runs/${encodeURIComponent(run.run_id)}/sheets/${s.sheet_version_id}/data" download><span>${esc(s.sheet_name)}</span>CSV</a>`).join('');const has=bronze.length||silver.length||gold.length||profile||oldProfile;if(!has)return '<div class="no-results">Результаты не найдены.</div>';return `<div class="result-grid">${bronze.length?`<div class="layer">BRONZE</div><div class="file-links">${links(bronze)}</div>`:''}${silver.length?`<div class="layer">SILVER</div><div class="file-links">${links(silver)}</div>`:''}${gold.length?`<div class="layer">GOLD</div><div class="file-links">${gold.map(p=>`<a href="/api/runs/${encodeURIComponent(run.run_id)}/gold-products/${p.gold_product_id}/data" download><span>${esc(p.display_name)}</span>CSV</a>`).join('')}</div>`:''}${profile?`<div class="layer">ПРОФИЛЬ</div><div class="file-links"><a href="/api/runs/${encodeURIComponent(run.run_id)}/profile" download><span>Типы и пропуски по столбцам</span>CSV</a></div>`:''}${oldProfile?`<div class="layer">ПРОФИЛЬ</div><div class="file-links"><a href="/api/runs/${encodeURIComponent(run.run_id)}/data/gold" download><span>Старый профиль</span>CSV</a></div>`:''}${!gold.length?'<div class="no-results">Для этого набора Gold-витрина пока не настроена.</div>':''}</div>`}
-async function refreshRuns(){const data=await api('/api/runs');const open=new Set([...$('runs').querySelectorAll('details.results[open]')].map(x=>x.dataset.run));$('run-count').textContent=data.length;$('runs').innerHTML=data.map(r=>`<article class="run"><div class="run-main"><div><div class="filename">${esc(r.filename)}</div><div class="run-date">${esc(dateText(r.created_at))}</div></div><div class="run-meta"><span class="rows">${r.row_count==null?'—':Number(r.row_count).toLocaleString('ru-RU')+' строк'}</span><span class="badge ${esc(r.status)}">${esc(statusNames[r.status]||r.status)}</span></div></div>${r.status==='succeeded'?`<details class="results" data-run="${esc(r.run_id)}" ${open.has(r.run_id)?'open':''}><summary>Результаты</summary>${resultDetails(r)}</details>`:''}${r.status==='failed'&&r.error?`<details class="error"><summary>Причина ошибки</summary><div class="error">${esc(r.error)}</div></details>`:''}</article>`).join('')||'<div class="empty">Запусков пока нет</div>'}
-function bars(items){if(!items?.length)return '<div class="subtle">Нет данных</div>';const max=Math.max(...items.map(x=>Number(x.count)||0),1);return items.map(x=>`<div class="bar-row"><span class="bar-label" title="${esc(x.name)}">${esc(x.name)}</span><div class="bar-track"><div class="bar-fill" style="width:${Math.max(2,100*(Number(x.count)||0)/max)}%"></div></div><span class="bar-count">${Number(x.count).toLocaleString('ru-RU')}</span></div>`).join('')}
-async function loadDashboard(){try{const params=new URLSearchParams({country:$('dash-country').value,status:$('dash-status').value});const d=await api(`/api/dashboards/coal-mines?${params}`);if(!d.available){$('dash-content').hidden=true;$('dash-message').hidden=false;$('dash-message').textContent=d.message;return}$('dash-content').hidden=false;$('dash-message').hidden=true;$('dash-source').textContent=d.filename;$('dash-country').innerHTML='<option value="">Все страны</option>'+d.filters.countries.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('');$('dash-status').innerHTML='<option value="">Все статусы</option>'+d.filters.statuses.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('');const paramsSelected=new URLSearchParams(location.hash.slice(1));$('dash-country').value=paramsSelected.get('country')||'';$('dash-status').value=paramsSelected.get('status')||''; // values are reset below to current user selection
-  const country=$('dash-country').dataset.selected||'';const status=$('dash-status').dataset.selected||'';$('dash-country').value=country;$('dash-status').value=status;
-  const m=d.metrics;$('kpis').innerHTML=[[m.unique_mines,'Уникальных GEM ID','с учётом выбранных фильтров'],[m.records,'Записей','сохранено в Gold-реестре'],[m.duplicate_records,'Строк с повторным GEM ID','все исходные строки сохранены'],[m.mines_with_production,'С производством','есть значение production Mtpa']].map(x=>`<div class="kpi"><div class="kpi-label">${x[1]}</div><div class="kpi-value">${Number(x[0]).toLocaleString('ru-RU')}</div><div class="kpi-note">${x[2]}</div></div>`).join('');$('status-chart').innerHTML=bars(d.status_counts);$('country-chart').innerHTML=bars(d.country_counts);$('site-chart').innerHTML=bars(d.site_status_counts);$('dash-description').textContent='Повторяющиеся GEM ID сохранены в таблице и учитываются отдельно. Производственные показатели не складываются между годами и единицами измерения.'
- }catch(e){$('dash-message').hidden=false;$('dash-content').hidden=true;$('dash-message').textContent=e.message}}
-$('dash-apply').onclick=()=>{ $('dash-country').dataset.selected=$('dash-country').value; $('dash-status').dataset.selected=$('dash-status').value; loadDashboard() };
-async function loadTables(){try{tables=await api('/api/data-tables');const el=$('table-select');el.innerHTML='<option value="">Выбери таблицу…</option>'+tables.map(t=>`<option value="${esc(t.layer)}:${t.table_id}">${esc(t.filename)} · ${esc(t.layer.toUpperCase())} · ${esc(t.display_name)}</option>`).join('');$('table-total').textContent=`${tables.length} таблиц`;if(!tables.length)$('table-wrap').innerHTML='<div class="empty">Таблицы появятся после успешной обработки.</div>'}catch(e){$('table-wrap').innerHTML=`<div class="empty">${esc(e.message)}</div>`}}
-function selectedParts(){const [layer,id]=($('table-select').value||'').split(':');return layer&&id?{layer,id}:null}
-async function loadPreview(reset=true){const t=selectedParts();if(!t){$('table-wrap').innerHTML='<div class="empty">Выбери таблицу для просмотра.</div>';return}if(reset)tableOffset=0;const params=new URLSearchParams({offset:String(tableOffset),limit:String(tableLimit),search:$('table-search').value,column:$('filter-column').value,value:$('filter-value').value});try{const d=await api(`/api/data-tables/${t.layer}/${t.id}/preview?${params}`);const oldColumn=$('filter-column').value;$('filter-column').innerHTML='<option value="">Любой столбец</option>'+d.columns.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('');if(d.columns.includes(oldColumn))$('filter-column').value=oldColumn;$('table-total').textContent=`${Number(d.total).toLocaleString('ru-RU')} строк`;$('table-range').textContent=d.total?`${tableOffset+1}–${Math.min(tableOffset+d.rows.length,d.total)} из ${d.total}`:'Нет строк';$('prev-page').disabled=tableOffset===0;$('next-page').disabled=tableOffset+d.rows.length>=d.total;if(!d.rows.length){$('table-wrap').innerHTML='<div class="empty">По этому фильтру строк нет.</div>';return}const head=d.columns.map(c=>`<th title="${esc(c)}">${esc(c)}</th>`).join('');const body=d.rows.map(row=>`<tr>${d.columns.map(c=>`<td title="${esc(row[c]??'')}">${esc(row[c]??'')}</td>`).join('')}</tr>`).join('');$('table-wrap').innerHTML=`<table class="data"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`}catch(e){$('table-wrap').innerHTML=`<div class="empty">${esc(e.message)}</div>`}}
-$('table-select').onchange=()=>loadPreview(true);$('filter-apply').onclick=()=>loadPreview(true);$('table-search').onkeydown=e=>{if(e.key==='Enter')loadPreview(true)};$('filter-value').onkeydown=e=>{if(e.key==='Enter')loadPreview(true)};$('prev-page').onclick=()=>{tableOffset=Math.max(0,tableOffset-tableLimit);loadPreview(false)};$('next-page').onclick=()=>{tableOffset+=tableLimit;loadPreview(false)};
-async function refresh(){try{const h=await api('/api/health');$('health').textContent=h.status==='ok'?'Система работает':'Есть проблемы';$('health-dot').classList.toggle('ok',h.status==='ok');await Promise.all([refreshFiles(),refreshRuns()])}catch(e){$('health').textContent='Нет подключения';$('health-dot').classList.remove('ok')}}
-$('run').onclick=async()=>{const b=$('run');if(!$('files').value)return;b.disabled=true;$('runmsg').textContent='Запускаю…';try{await api('/api/runs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({filename:$('files').value})});$('runmsg').textContent='Запуск добавлен в список.';await refreshRuns()}catch(e){$('runmsg').textContent=e.message}finally{b.disabled=false}};
-$('uploadform').onsubmit=async e=>{e.preventDefault();const b=$('uploadbtn');b.disabled=true;$('uploadmsg').textContent='Загружаю…';try{const form=new FormData();form.append('file',$('upload').files[0]);const r=await api('/api/upload',{method:'POST',body:form});$('uploadmsg').textContent=`Добавлена книга: ${r.filename}`;$('upload').value='';await refreshFiles()}catch(e){$('uploadmsg').textContent=e.message}finally{b.disabled=false}};
-refresh();loadDashboard();setInterval(refreshRuns,10000);
+let CATALOG=[],INSIGHT=null,tables=[],tableOffset=0,tableLimit=50,lastRunCount=-1,tablesLoaded=false;
+
+function switchPage(name){
+  document.querySelectorAll('.top a').forEach(a=>a.classList.toggle('active',(a.getAttribute('href')==='/'&&name==='dashboard')||(a.getAttribute('href')==='/admin'&&name==='loads')));
+  document.querySelectorAll('.page').forEach(p=>p.classList.toggle('active',p.id==='page-'+name));
+  if(name==='tables'&&!tablesLoaded)loadTables();
+  if(name==='loads')loadRuns();
+}
+document.querySelectorAll('nav.top a').forEach(a=>a.onclick=e=>{const href=a.getAttribute('href');
+  if(href==='/'){e.preventDefault();switchPage('dashboard');loadDashboard()}
+  if(href==='/admin'){e.preventDefault();switchPage('loads')}});
+
+function currentSheet(){const d=CATALOG.find(x=>x.code===$('ds').value);return d?d.sheets.find(s=>s.name===$('sh').value):null}
+function loadCatalog(){const ds=$('ds');ds.innerHTML=CATALOG.map(d=>`<option value="${esc(d.code)}">${esc(d.name)}</option>`).join('');fillSheets()}
+function fillSheets(){const d=CATALOG.find(x=>x.code===$('ds').value);$('sh').innerHTML=d?d.sheets.map(s=>`<option value="${esc(s.name)}">${esc(s.name)} · ${fmtInt(s.rows)}</option>`).join(''):''}
+$('ds').onchange=()=>{fillSheets();loadDashboard()};
+$('sh').onchange=loadDashboard;
+$('refresh').onclick=loadDashboard;
+
+function kpiCards(items){return items.map(x=>`<div class="kpi"><div class="kpi-label">${esc(x[1])}</div><div class="kpi-value">${x[0]}</div><div class="kpi-note">${esc(x[2]||'')}</div></div>`).join('')}
+
+function donut(container,items){
+  if(!items||!items.length){container.innerHTML='<div class="empty">Нет данных</div>';return ''}
+  const total=items.reduce((s,x)=>s+Number(x.count),0)||1;const R=70,stroke=26,C=2*Math.PI*R;let offset=0;
+  const segs=items.map((x,i)=>{const len=C*Number(x.count)/total;
+    const circle=`<circle cx="100" cy="100" r="${R}" fill="none" stroke="${PALETTE[i%PALETTE.length]}" stroke-width="${stroke}" stroke-dasharray="${len} ${C-len}" stroke-dashoffset="${-offset}" transform="rotate(-90 100 100)"/>`;
+    offset+=len;return circle}).join('');
+  container.innerHTML=`<svg class="chart" viewBox="0 0 200 200">${segs}<text x="100" y="96" text-anchor="middle" font-size="20" font-weight="750" fill="#063462">${fmtInt(total)}</text><text x="100" y="115" text-anchor="middle" font-size="9" fill="#6b8394">всего</text></svg>`;
+  return items.map((x,i)=>`<div class="legend-row"><span class="legend-dot" style="background:${PALETTE[i%PALETTE.length]}"></span><span class="legend-name">${esc(x.name)}</span><span class="legend-count">${fmtInt(x.count)}</span></div>`).join('');
+}
+
+function bucketTrend(trend){if(trend.length<=28)return trend;const buckets=new Map();
+  for(const p of trend){const key=Math.floor(Number(p.year)/10)*10;const b=buckets.get(key)||{year:key,count:0,total:0};
+    b.count+=Number(p.count);b.total+=Number(p.total||0);buckets.set(key,b)}
+  return [...buckets.values()]}
+
+function combo(container,trend,countLabel,totalLabel){
+  if(!trend||!trend.length){container.innerHTML='<div class="empty">Нет данных</div>';return}
+  const data=bucketTrend(trend);const W=760,H=250,pad={l:54,r:58,t:14,b:34};
+  const maxCount=Math.max(...data.map(d=>d.count),1);const maxTotal=Math.max(...data.map(d=>d.total||0),1);
+  const innerW=W-pad.l-pad.r,innerH=H-pad.t-pad.b;const step=innerW/Math.max(data.length,1);const barW=Math.max(3,Math.min(26,step*0.62));
+  const bars=data.map((d,i)=>{const h=innerH*(d.count/maxCount);const x=pad.l+i*step+(step-barW)/2;
+    return `<rect x="${x}" y="${pad.t+innerH-h}" width="${barW}" height="${h}" rx="2" fill="#9dd1ff"/>`}).join('');
+  const points=data.map((d,i)=>`${pad.l+i*step+step/2},${pad.t+innerH-innerH*(d.total/maxTotal)}`).join(' ');
+  const dots=data.map((d,i)=>`<circle cx="${pad.l+i*step+step/2}" cy="${pad.t+innerH-innerH*(d.total/maxTotal)}" r="2.2" fill="#063462"/>`).join('');
+  const labels=data.map((d,i)=>i%Math.ceil(data.length/9)===0?`<text x="${pad.l+i*step+step/2}" y="${H-12}" font-size="9" fill="#6b8394" text-anchor="middle">${d.year}</text>`:'').join('');
+  const yLeft=[0,.5,1].map(f=>`<line x1="${pad.l}" y1="${pad.t+innerH-innerH*f}" x2="${W-pad.r}" y2="${pad.t+innerH-innerH*f}" stroke="#eef4fa"/><text x="${pad.l-8}" y="${pad.t+innerH-innerH*f+3}" font-size="9" fill="#6b8394" text-anchor="end">${fmtInt(maxCount*f)}</text>`).join('');
+  const yRight=[0,.5,1].map(f=>`<text x="${W-pad.r+8}" y="${pad.t+innerH-innerH*f+3}" font-size="9" fill="#063462">${fmtInt(maxTotal*f)}</text>`).join('');
+  container.innerHTML=`<svg class="chart" viewBox="0 0 ${W} ${H}">${yLeft}${yRight}${bars}<polyline fill="none" stroke="#063462" stroke-width="2" points="${points}"/>${dots}${labels}</svg>
+  <div class="legend" style="flex-direction:row;gap:16px;margin-top:6px"><span class="legend-row"><span class="legend-dot" style="background:#9dd1ff"></span>${esc(countLabel)}</span><span class="legend-row"><span class="legend-dot" style="background:#063462"></span>${esc(totalLabel)}</span></div>`;
+}
+
+function hbars(container,items){
+  if(!items||!items.length){container.innerHTML='<div class="empty">Нет данных</div>';return}
+  const max=Math.max(...items.map(x=>Number(x.count)),1);
+  container.innerHTML=items.map((x,i)=>`<div style="display:grid;grid-template-columns:minmax(90px,150px) 1fr 64px;gap:10px;align-items:center;font-size:11px;margin-bottom:9px">
+  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#3c586a" title="${esc(x.name)}">${esc(x.name)}</span>
+  <span style="height:9px;background:#eef4fa;border-radius:6px;overflow:hidden"><span style="display:block;height:100%;width:${Math.max(2,100*Number(x.count)/max)}%;background:${PALETTE[i%PALETTE.length]};border-radius:6px"></span></span>
+  <span style="text-align:right;color:#063462;font-variant-numeric:tabular-nums">${fmtInt(x.count)}</span></div>`).join('');
+}
+
+function scatter(container,points){
+  if(!points||!points.length){container.innerHTML='<div class="empty">Нет данных</div>';return}
+  const W=760,H=250,pad={l:62,r:18,t:14,b:34};const xs=points.map(p=>Number(p.x)),ys=points.map(p=>Number(p.y));
+  const xMin=Math.min(...xs),xMax=Math.max(...xs);const positive=ys.filter(y=>y>0);const yMax=positive.length?Math.max(...positive):1;
+  const logMax=Math.log10(yMax+1);const innerW=W-pad.l-pad.r,innerH=H-pad.t-pad.b;
+  const dots=points.map(p=>{const x=pad.l+innerW*((Number(p.x)-xMin)/Math.max(xMax-xMin,1));
+    const y=pad.t+innerH-innerH*(Math.log10(Math.max(Number(p.y),0)+1)/logMax);
+    return `<circle cx="${x}" cy="${y}" r="2.6" fill="#1f597d" opacity=".45"/>`}).join('');
+  const axis=[0,.5,1].map(f=>`<line x1="${pad.l}" y1="${pad.t+innerH-innerH*f}" x2="${W-pad.r}" y2="${pad.t+innerH-innerH*f}" stroke="#eef4fa"/><text x="${pad.l-8}" y="${pad.t+innerH-innerH*f+3}" font-size="9" fill="#6b8394" text-anchor="end">${fmtInt(Math.pow(10,logMax*f)-1)}</text>`).join('');
+  const xlabels=[0,.5,1].map(f=>`<text x="${pad.l+innerW*f}" y="${H-12}" font-size="9" fill="#6b8394" text-anchor="middle">${Math.round(xMin+(xMax-xMin)*f)}</text>`).join('');
+  container.innerHTML=`<svg class="chart" viewBox="0 0 ${W} ${H}">${axis}${xlabels}${dots}</svg><div class="sub" style="margin:6px 0 0">точек: ${points.length}, шкала мощности логарифмическая</div>`;
+}
+
+async function loadDashboard(){try{
+  const ds=$('ds').value,sh=$('sh').value;if(!ds||!sh)return;
+  const d=await api(`/api/insights/insight?dataset=${encodeURIComponent(ds)}&sheet=${encodeURIComponent(sh)}`);INSIGHT=d;
+  const k=d.kpis;
+  $('kpis').innerHTML=kpiCards([
+    [fmtInt(k.rows),'Строк','в последней версии листа'],
+    [fmtInt(k.columns),'Колонок','описано в каталоге'],
+    k.measure_total!=null?[fmt(k.measure_total),'Сумма','«'+(k.measure_label||'показатель')+'»']:['—','Сумма','числовой показатель не найден'],
+    k.distinct!=null?[fmtInt(k.distinct),'Значений','«'+(k.distinct_label||'')+'»']:['—','Значений','категория не найдена']]);
+  $('donut-sub').textContent=d.donut?('по колонке «'+d.donut.column+'», топ-7'):'';
+  let items=d.donut?d.donut.items.slice():[];
+  if(items.length&&d.rows){const shown=items.reduce((s,x)=>s+Number(x.count),0);const rest=Number(d.rows)-shown;if(rest>0)items.push({name:'Другое',count:rest})}
+  $('donut-legend').innerHTML=donut($('donut'),items);
+  $('trend-sub').textContent=d.trend&&d.year?('годы «'+d.year.label+'», сумма «'+(d.measure?d.measure.label:'')+'»'):'';
+  combo($('trend'),d.trend,'строк','сумма');
+  $('bars-sub').textContent=d.bars?('по колонке «'+d.bars.column+'», топ-10'):'';
+  hbars($('bars'),d.bars?d.bars.items:[]);
+  $('scatter-sub').textContent=d.scatter?'год × мощность':'';
+  scatter($('scatter'),d.scatter||[]);
+  await loadQuality();
+}catch(e){$('kpis').innerHTML=`<div class="empty">${esc(e.message)}</div>`}}
+
+async function loadQuality(){try{
+  const q=await api('/api/dashboards/quality');const t=q.totals||{};
+  const tr=await api('/api/translations/status').catch(()=>null);
+  $('quality-sub').textContent='проверки по загруженным книгам и прогресс перевода';
+  const cards=[[fmtInt(t.passed),'проверок пройдено'],[fmtInt(t.warnings),'с замечаниями'],[fmtInt(t.failed),'провалено'],
+               [fmtInt(q.unknown_columns),'колонок не описано в словаре'],[fmtInt(q.drift_findings),'изменений схемы']];
+  if(tr&&tr.total)cards.push([fmtInt(tr.done),`переведено на русский из ${fmtInt(tr.total)}`]);
+  $('quality').innerHTML=cards.map(x=>`<div><b>${x[0]}</b>${esc(x[1])}</div>`).join('');
+}catch(e){$('quality').innerHTML=`<div class="empty">${esc(e.message)}</div>`}}
+
+async function loadRuns(){try{
+  const runs=await api('/api/runs?limit=12');$('run-count').textContent=runs.length;
+  if(lastRunCount!==runs.length){lastRunCount=runs.length;refreshCatalog()}
+  $('runs').innerHTML=runs.map(r=>`<article class="run"><div><div class="name">${esc(r.filename)}</div>
+    <div class="meta">${new Date(r.created_at).toLocaleString('ru-RU')} · ${r.row_count!=null?fmtInt(r.row_count)+' строк':'—'}</div></div>
+    <div class="right"><span class="badge ${esc(r.status)}">${esc(statusNames[r.status]||r.status)}</span></div></article>`).join('')||'<div class="empty">Запусков пока нет</div>';
+  const last=runs[0];if(last)$('last-run').textContent=(statusNames[last.status]||last.status)+' · '+new Date(last.created_at).toLocaleString('ru-RU');
+}catch(e){$('runs').innerHTML=`<div class="empty">${esc(e.message)}</div>`}}
+
+async function refreshCatalog(){try{
+  const d=await api('/api/insights/catalog');CATALOG=d.datasets;
+  const keepDs=$('ds').value,keepSh=$('sh').value;loadCatalog();
+  if(CATALOG.some(x=>x.code===keepDs))$('ds').value=keepDs;
+  fillSheets();if(currentSheet()&&currentSheet().name===keepSh)$('sh').value=keepSh;
+  await loadDashboard();
+}catch(e){}}
+
+async function loadTables(){try{
+  tables=await api('/api/data-tables');tablesLoaded=true;const el=$('table-select');
+  el.innerHTML='<option value="">Выберите таблицу…</option>'+tables.map(t=>`<option value="${esc(t.layer)}:${t.table_id}">${esc(t.filename)} · ${esc(t.layer.toUpperCase())} · ${esc(t.display_name)}</option>`).join('');
+  $('table-total').textContent=`${tables.length} таблиц`;
+  if(!tables.length)$('table-wrap').innerHTML='<div class="empty">Таблицы появятся после обработки.</div>';
+  loadTranslationProgress();
+}catch(e){$('table-wrap').innerHTML=`<div class="empty">${esc(e.message)}</div>`}}
+
+function selectedParts(){const [layer,id]=($('table-select').value||'').split(':');if(!layer||!id)return null;
+  const table=tables.find(x=>x.layer===layer&&String(x.table_id)===String(id));
+  return {layer,id,run:table?table.run_id:''}}
+
+async function loadPreview(reset){
+  const t=selectedParts();if(!t){$('table-wrap').innerHTML='<div class="empty">Выберите таблицу.</div>';return}
+  if(reset!==false)tableOffset=0;
+  const params=new URLSearchParams({offset:String(tableOffset),limit:String(tableLimit),
+    search:$('table-search').value,column:$('filter-column').value,value:$('filter-value').value,
+    lang:$('lang-ru').checked?'ru':'source'});
+  try{
+    const d=await api(`/api/data-tables/${t.layer}/${t.id}/preview?${params}`);const old=$('filter-column').value;
+    $('filter-column').innerHTML='<option value="">Любой</option>'+d.columns.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('');
+    if(d.columns.includes(old))$('filter-column').value=old;
+    $('table-total').textContent=`${fmtInt(d.total)} строк`;
+    $('table-range').textContent=d.total?`${tableOffset+1}–${Math.min(tableOffset+d.rows.length,d.total)} из ${fmtInt(d.total)}`:'Нет строк';
+    $('prev-page').disabled=tableOffset===0;$('next-page').disabled=tableOffset+d.rows.length>=d.total;
+    if(t.run){
+      $('download-ru').href=`/api/runs/${encodeURIComponent(t.run)}/sheets/${t.id}/data?lang=ru`;
+      $('download-source').href=`/api/runs/${encodeURIComponent(t.run)}/sheets/${t.id}/data`;
+    }
+    if(!d.rows.length){$('table-wrap').innerHTML='<div class="empty">По фильтру строк нет.</div>';return}
+    const head=d.columns.map(c=>`<th>${esc(c)}</th>`).join('');
+    const body=d.rows.map(row=>`<tr>${d.columns.map(c=>`<td title="${esc(row[c]??'')}">${esc(row[c]??'')}</td>`).join('')}</tr>`).join('');
+    $('table-wrap').innerHTML=`<table class="data"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+    if(d.lang==='ru')$('table-range').textContent+=' · переведено ячеек на странице: '+fmtInt(d.translated_cells||0);
+  }catch(e){$('table-wrap').innerHTML=`<div class="empty">${esc(e.message)}</div>`}}
+
+async function loadTranslationProgress(){try{
+  const d=await api('/api/translations/status');const total=d.total||0,done=d.done||0;
+  $('translation-progress').textContent=total?`перевод: ${fmtInt(done)} из ${fmtInt(total)}${d.failed?', ошибок '+fmtInt(d.failed):''}`:'перевод: нет данных';
+  if(d.pending)$('translation-progress').textContent+=' · в очереди '+fmtInt(d.pending);
+}catch(e){$('translation-progress').textContent='перевод: —'}}
+
+$('lang-ru').onchange=()=>loadPreview(false);
+$('table-select').onchange=()=>{loadPreview(true);loadTranslationProgress()};
+$('filter-apply').onclick=()=>loadPreview(true);
+$('table-search').onkeydown=e=>{if(e.key==='Enter')loadPreview(true)};
+$('filter-value').onkeydown=e=>{if(e.key==='Enter')loadPreview(true)};
+$('prev-page').onclick=()=>{tableOffset=Math.max(0,tableOffset-tableLimit);loadPreview(false)};
+$('next-page').onclick=()=>{tableOffset+=tableLimit;loadPreview(false)};
+
+$('uploadform').onsubmit=async e=>{e.preventDefault();const b=$('uploadbtn');const file=$('upload').files[0];if(!file)return;
+  b.disabled=true;$('uploadmsg').textContent='Загружаю…';
+  try{const form=new FormData();form.append('file',file);const r=await api('/api/upload',{method:'POST',body:form});
+    $('uploadmsg').textContent=r.auto_started?`Книга «${r.filename}» загружена, обработка запущена.`:`Книга «${r.filename}» загружена, но обработку запустить не удалось: ${r.warning||''}`;
+    $('upload').value='';await loadRuns();setTimeout(()=>{lastRunCount=-1;loadRuns()},3000);
+  }catch(err){$('uploadmsg').textContent=err.message}finally{b.disabled=false}};
+
+async function health(){try{const h=await api('/api/health');const ok=h.status==='ok'&&h.storage!=='unavailable';
+  $('health').textContent=ok?'Система работает':(h.storage==='unavailable'?'Хранилище недоступно':'Есть проблемы');
+  $('health-dot').classList.toggle('ok',ok)}catch(e){$('health').textContent='Нет подключения'}}
+
+(async()=>{await refreshCatalog();await loadRuns();health();setInterval(loadRuns,10000);
+  if(location.pathname.startsWith('/admin'))switchPage('loads')})();
 </script>
 </body>
 </html>

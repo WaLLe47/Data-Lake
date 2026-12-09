@@ -4,6 +4,7 @@ import argparse
 import csv
 import hashlib
 import json
+import os
 import re
 import shutil
 from datetime import date, datetime, timezone
@@ -182,9 +183,11 @@ def record_sheet(run_id, sheet_name, layer, table_name, path, csv_path, rows, he
                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
                ON CONFLICT(run_id,sheet_name,layer) DO UPDATE SET
                  table_name=EXCLUDED.table_name,delta_path=EXCLUDED.delta_path,csv_path=EXCLUDED.csv_path,
-                 row_count=EXCLUDED.row_count,header_row=EXCLUDED.header_row,columns=EXCLUDED.columns""",
+                 row_count=EXCLUDED.row_count,header_row=EXCLUDED.header_row,columns=EXCLUDED.columns
+               RETURNING sheet_version_id""",
             (run_id, sheet_name, layer, table_name, str(path), str(csv_path), rows, header_row, Json(columns)),
         )
+        return cur.fetchone()[0]
 
 
 def record_profiles(run_id, profiles):
@@ -277,23 +280,44 @@ def record_workbook_metadata(run_id, model):
                        {"tracker": model.tracker_slug, "findings": findings})
 
 
-def queue_translations(model, sheets):
-    """Put definitions and local-language names into the translation queue. Never fails the load."""
-    try:
-        from translation import PgStore, collect_translatable, enqueue_for_translation
+DELTA_ROOT = os.environ.get("DELTA_ROOT", "").strip().rstrip("/")
+OBJECT_STORE_PREFIXES = ("s3a://", "s3://", "gs://", "abfs://")
 
-        names = set()
-        for sheet in sheets:
-            names |= collect_translatable(sheet["columns"], sheet["original_headers"], sheet["records"])
-        definitions = [text for entry in model.entries for text in (entry.definition, entry.notes) if text]
-        return enqueue_for_translation(PgStore(), definitions, names)
-    except Exception as exc:  # translation is an addition to the load, not a condition of it
-        print(f"WARNING: translation queue was not updated: {exc}")
-        return 0
+
+def delta_root():
+    """Where Delta tables live: an object-store URI (SeaweedFS S3) or the local volume."""
+    return DELTA_ROOT or str(STORAGE / "delta")
+
+
+def delta_location(layer, digest, dataset_slug, sheet_slug):
+    return (f"{delta_root()}/{PIPELINE_VERSION}/{layer}/gem/{dataset_slug}"
+            f"/sha256-{digest}/{sheet_slug}")
+
+
+def _remote_delta_committed(spark, uri):
+    jvm = spark._jvm
+    path = jvm.org.apache.hadoop.fs.Path(f"{uri}/_delta_log")
+    filesystem = path.getFileSystem(spark._jsc.hadoopConfiguration())
+    if not filesystem.exists(path):
+        return False
+    for status in filesystem.listStatus(path):
+        name = status.getPath().getName()
+        if name.endswith(".json") or ".checkpoint." in name:
+            return True
+    return False
 
 
 def delta_layer(spark, frame, layer, digest, dataset_slug, sheet_slug):
-    path = STORAGE / "delta" / PIPELINE_VERSION / layer / "gem" / dataset_slug / f"sha256-{digest}" / sheet_slug
+    location = delta_location(layer, digest, dataset_slug, sheet_slug)
+    if location.startswith(OBJECT_STORE_PREFIXES):
+        # Object storage has no directories and no chmod: Delta writes straight into the URI.
+        if _remote_delta_committed(spark, location):
+            saved = spark.read.format("delta").load(location)
+            return saved, location, saved.count()
+        frame.write.format("delta").mode("overwrite").save(location)
+        return frame, location, frame.count()
+
+    path = Path(location)
     path.parent.mkdir(parents=True, exist_ok=True)
     parent = path.parent
     while parent == STORAGE or STORAGE in parent.parents:
@@ -411,6 +435,17 @@ def main():
                 raise RuntimeError("RAW copy checksum verification failed")
             tmp.replace(raw_file)
         raw_uri = raw_file.as_uri()
+        # The local volume stays the working copy; an S3 mirror (SeaweedFS) is an addition:
+        # if object storage is down the load continues and the RAW copy remains on disk.
+        try:
+            from objectstore import ObjectStore
+
+            store = ObjectStore()
+            if store.enabled:
+                key = store.put_raw(raw_file, safe_dataset, digest, raw_file.name)
+                print(f"RAW mirrored to object storage: {store.uri(key)}")
+        except Exception as exc:
+            print(f"WARNING: RAW was not mirrored to object storage: {exc}")
         with connection() as conn, conn.cursor() as cur:
             cur.execute("""UPDATE catalog.source_files SET raw_path=%s,status='archived'
                            WHERE source_file_id=(SELECT source_file_id FROM catalog.ingestion_runs WHERE run_id=%s)""",
@@ -500,8 +535,17 @@ def main():
             silver_frames[sheet["sheet_name"]] = silver_saved
             silver_csv = export_root / "silver" / f"{sheet['sheet_slug']}.csv"
             export_csv(silver_saved, silver_csv)
-            record_sheet(args.run_id, sheet["sheet_name"], "silver", f"{table_base}_silver", silver_uri,
-                         silver_csv, bronze_count, sheet["header_row"], sheet["original_headers"])
+            silver_version = record_sheet(args.run_id, sheet["sheet_name"], "silver", f"{table_base}_silver",
+                                          silver_uri, silver_csv, bronze_count, sheet["header_row"],
+                                          sheet["original_headers"])
+            # Translation is an addition to the load, not a condition of it.
+            try:
+                from translation import enqueue_sheet
+
+                enqueue_sheet(args.run_id, silver_version, sheet["sheet_name"], columns,
+                              sheet["original_headers"], silver_records)
+            except Exception as exc:
+                print(f"WARNING: translation queue was not updated for {sheet['sheet_name']}: {exc}")
 
         profile_schema = StructType([StructField(name, StringType(), True) for name in (
             "sheet_name", "header_row", "column_name", "normalized_column_name", "inferred_type",
@@ -510,6 +554,12 @@ def main():
         profile_csv = export_root / "profile.csv"
         export_csv(profile, profile_csv)
         record_profiles(args.run_id, profile_rows)
+        try:
+            from translation import mark_run_queued
+
+            mark_run_queued(args.run_id)
+        except Exception as exc:
+            print(f"WARNING: translation status was not updated: {exc}")
 
         from gold_models import build_coal_mine_products
         products = build_coal_mine_products(spark, silver_frames)
@@ -533,15 +583,14 @@ def main():
             record_layer(args.run_id, "gold", primary_gold_path, primary_gold_rows,
                          f"{safe_dataset}_coal_mine_register_gold")
 
-        record_layer(args.run_id, "bronze", STORAGE / "delta" / PIPELINE_VERSION / "bronze" / "gem" / safe_dataset,
+        record_layer(args.run_id, "bronze", f"{delta_root()}/{PIPELINE_VERSION}/bronze/gem/{safe_dataset}",
                      total_rows, f"{safe_dataset}_all_sheets_bronze")
-        record_layer(args.run_id, "silver", STORAGE / "delta" / PIPELINE_VERSION / "silver" / "gem" / safe_dataset,
+        record_layer(args.run_id, "silver", f"{delta_root()}/{PIPELINE_VERSION}/silver/gem/{safe_dataset}",
                      total_rows, f"{safe_dataset}_all_sheets_silver")
         record_quality(args.run_id, "worksheets_discovered", "passed", workbook_sheet_count,
                        {"loaded_sheets": len(sheets), "empty_or_header_only": workbook_sheet_count - len(sheets)})
         record_quality(args.run_id, "rows_loaded", "passed", total_rows)
         record_workbook_metadata(args.run_id, model)
-        queue_translations(model, sheets)
         if products:
             mine_records = products["coal_mine_register"]["frame"]
             mine_rows = mine_records.count()

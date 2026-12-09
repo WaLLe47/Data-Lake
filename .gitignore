@@ -9,3 +9,7 @@ data/landing/**
 data/storage/**
 data/landing/gem/uploads/**
 models/
+backups/
+acl-recovery/
+.pytest_cache/
+tests/__pycache__/

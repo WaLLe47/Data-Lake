@@ -1,0 +1,20 @@
+{
+  "identities": [
+    {
+      "name": "data-lake",
+      "credentials": [
+        {
+          "accessKey": "datalake",
+          "secretKey": "datalake-local-secret"
+        }
+      ],
+      "actions": [
+        "Admin",
+        "Read",
+        "Write",
+        "List",
+        "Tagging"
+      ]
+    }
+  ]
+}

@@ -1,3 +1,4 @@
+import os
 from datetime import datetime
 from pathlib import Path
 
@@ -7,6 +8,44 @@ from airflow.operators.python import PythonOperator
 from airflow.providers.apache.spark.operators.spark_submit import SparkSubmitOperator
 
 from catalog import connection
+
+DELTA_PACKAGE = "io.delta:delta-spark_2.12:3.3.2"
+S3A_PACKAGES = "org.apache.hadoop:hadoop-aws:3.3.4,com.amazonaws:aws-java-sdk-bundle:1.12.367"
+
+
+def spark_conf():
+    """Spark settings; S3A is added only when object storage is configured."""
+    conf = {
+        "spark.driver.host": "airflow-scheduler",
+        "spark.driver.bindAddress": "0.0.0.0",
+        "spark.driver.port": "37001",
+        "spark.blockManager.port": "37002",
+        "spark.cores.max": "2",
+        "spark.executor.cores": "1",
+        "spark.executor.memory": "1g",
+        "spark.sql.extensions": "io.delta.sql.DeltaSparkSessionExtension",
+        "spark.sql.catalog.spark_catalog": "org.apache.spark.sql.delta.catalog.DeltaCatalog",
+        "spark.jars.packages": DELTA_PACKAGE,
+        "spark.hadoop.fs.permissions.umask-mode": "002",
+        "spark.local.dir": "/opt/energy/storage/spark-tmp",
+        "spark.pyspark.python": "python3",
+    }
+    endpoint = os.environ.get("S3_ENDPOINT", "")
+    if endpoint:
+        conf.update({
+            "spark.jars.packages": f"{DELTA_PACKAGE},{S3A_PACKAGES}",
+            "spark.hadoop.fs.s3a.impl": "org.apache.hadoop.fs.s3a.S3AFileSystem",
+            "spark.hadoop.fs.s3a.endpoint": endpoint,
+            "spark.hadoop.fs.s3a.path.style.access": "true",
+            "spark.hadoop.fs.s3a.connection.ssl.enabled": "false",
+            "spark.hadoop.fs.s3a.access.key": os.environ.get("S3_ACCESS_KEY", "any"),
+            "spark.hadoop.fs.s3a.secret.key": os.environ.get("S3_SECRET_KEY", "any"),
+            "spark.hadoop.fs.s3a.endpoint.region": os.environ.get("S3_REGION", "us-east-1"),
+            "spark.hadoop.fs.s3a.aws.credentials.provider":
+                "org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider",
+            "spark.hadoop.fs.s3a.fast.upload": "true",
+        })
+    return conf
 
 
 def validate_input(**context):
@@ -63,21 +102,7 @@ with DAG(
             "--source", "{{ dag_run.conf['source_path'] }}",
             "--run-id", "{{ dag_run.conf['run_id'] }}",
         ],
-        conf={
-            "spark.driver.host": "airflow-scheduler",
-            "spark.driver.bindAddress": "0.0.0.0",
-            "spark.driver.port": "37001",
-            "spark.blockManager.port": "37002",
-            "spark.cores.max": "2",
-            "spark.executor.cores": "1",
-            "spark.executor.memory": "1g",
-            "spark.sql.extensions": "io.delta.sql.DeltaSparkSessionExtension",
-            "spark.sql.catalog.spark_catalog": "org.apache.spark.sql.delta.catalog.DeltaCatalog",
-            "spark.jars.packages": "io.delta:delta-spark_2.12:3.3.2",
-            "spark.hadoop.fs.permissions.umask-mode": "002",
-            "spark.local.dir": "/opt/energy/storage/spark-tmp",
-            "spark.pyspark.python": "python3",
-        },
+        conf=spark_conf(),
         on_failure_callback=mark_failed,
         verbose=True,
     )

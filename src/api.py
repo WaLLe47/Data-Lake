@@ -10,11 +10,14 @@ from pathlib import Path
 import psycopg2
 import requests
 from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from openpyxl import load_workbook
 from psycopg2.extras import RealDictCursor, Json
 
 from catalog import connection, get_dataset_id, init_catalog
+from dashboards import router as dashboards_router
+from insights import router as insights_router
+from objectstore import ObjectStore
 
 ROOT = Path("/opt/energy/data/landing/gem")
 DATA_DIR = ROOT / "gem-data"
@@ -26,17 +29,32 @@ AIRFLOW_AUTH = (os.environ["AIRFLOW_ADMIN_USERNAME"], os.environ["AIRFLOW_ADMIN_
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 
 app = FastAPI(title="Energy Data Lake", version="0.1.0")
+app.include_router(dashboards_router)
+app.include_router(insights_router)
 
 
 @app.on_event("startup")
 def startup():
     init_catalog()
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        ObjectStore().ensure_bucket()
+    except Exception as exc:  # object storage is an addition, not a condition of start-up
+        print(f"WARNING: object storage bucket is not ready: {exc}")
 
 
-@app.get("/", response_class=HTMLResponse)
+@app.get("/")
 def home():
-    return (Path(__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
+    return _page("index.html")
+
+
+def _page(name: str) -> HTMLResponse:
+    return HTMLResponse((Path(__file__).parent / "static" / name).read_text(encoding="utf-8"))
+
+
+@app.get("/admin", response_class=HTMLResponse)
+def admin_page():
+    return _page("index.html")
 
 
 @app.get("/api/health")
@@ -45,7 +63,9 @@ def health():
         with connection() as conn, conn.cursor() as cur:
             cur.execute("SELECT 1")
         airflow = requests.get(f"{AIRFLOW_URL}/health", timeout=3).ok
-        return {"status": "ok", "catalog": "ok", "airflow": "ok" if airflow else "unavailable"}
+        storage = ObjectStore().healthy()
+        return {"status": "ok", "catalog": "ok", "airflow": "ok" if airflow else "unavailable",
+                "storage": "ok" if storage else "unavailable"}
     except Exception as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
@@ -81,7 +101,9 @@ async def upload(file: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail="Загрузите файл .xlsx с простым именем")
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     destination = UPLOAD_DIR / name
-    temp = destination.with_suffix(destination.suffix + ".uploading")
+    # Each request stages into its own file: two people uploading the same name at the
+    # same time must not overwrite or delete each other's upload.
+    temp = UPLOAD_DIR / f".{uuid.uuid4().hex}-{name}.uploading"
     size = 0
     try:
         with temp.open("wb") as out:
@@ -98,7 +120,16 @@ async def upload(file: UploadFile = File(...)):
         raise
     finally:
         await file.close()
-    return {"filename": name, "size_bytes": size}
+    # Upload means "ingest": start the run immediately, but do not fail the upload
+    # if Airflow is temporarily unavailable — the file is already on disk.
+    result = {"filename": name, "size_bytes": size}
+    try:
+        result.update(start_run({"filename": name}))
+        result["auto_started"] = True
+    except HTTPException as exc:
+        result["auto_started"] = False
+        result["warning"] = exc.detail
+    return result
 
 
 def find_landing_file(filename: str) -> Path:
@@ -270,9 +301,9 @@ def data_tables():
 
 def get_table_csv(layer: str, table_id: int):
     if layer in {"bronze", "silver"}:
-        query = "SELECT table_name,sheet_name,csv_path FROM catalog.sheet_versions WHERE layer=%s AND sheet_version_id=%s"
+        query = "SELECT table_name,sheet_name,csv_path,row_count FROM catalog.sheet_versions WHERE layer=%s AND sheet_version_id=%s"
     elif layer == "gold":
-        query = "SELECT table_name,display_name,csv_path FROM catalog.gold_products WHERE gold_product_id=%s"
+        query = "SELECT table_name,display_name,csv_path,row_count FROM catalog.gold_products WHERE gold_product_id=%s"
     else:
         raise HTTPException(status_code=404, detail="Неизвестный слой")
     with connection() as conn, conn.cursor() as cur:
@@ -286,93 +317,86 @@ def get_table_csv(layer: str, table_id: int):
     path = Path(row[2]).resolve()
     if not path.is_relative_to(STORAGE_ROOT.resolve()) or not path.is_file():
         raise HTTPException(status_code=404, detail="Файл таблицы не найден")
-    return row[0], row[1], path
+    return row[0], row[1], path, row[3]
 
 
 @app.get("/api/data-tables/{layer}/{table_id}/preview")
 def data_table_preview(layer: str, table_id: int, offset: int = 0, limit: int = 50,
-                       search: str = "", column: str = "", value: str = ""):
-    table_name, display_name, path = get_table_csv(layer, table_id)
+                       search: str = "", column: str = "", value: str = "", lang: str = "ru"):
+    table_name, display_name, path, stored_rows = get_table_csv(layer, table_id)
     offset = max(0, offset)
     limit = max(1, min(limit, 200))
     search = search.casefold().strip()
     value = value.casefold().strip()
-    page, total = [], 0
+    filtering = bool(search or (value and column))
+    page, total, truncated = [], 0, False
     try:
         with path.open("r", newline="", encoding="utf-8-sig") as stream:
             reader = csv.DictReader(stream)
             columns = reader.fieldnames or []
             if column and column not in columns:
                 raise HTTPException(status_code=400, detail="Столбец для фильтра не найден")
-            for row in reader:
-                if search and not any(search in str(cell or "").casefold() for cell in row.values()):
-                    continue
-                if value and column and value not in str(row.get(column) or "").casefold():
-                    continue
-                if offset <= total < offset + limit:
+            for index, row in enumerate(reader):
+                if filtering:
+                    if search and not any(search in str(cell or "").casefold() for cell in row.values()):
+                        continue
+                    if value and column and value not in str(row.get(column) or "").casefold():
+                        continue
+                    if offset <= total < offset + limit:
+                        page.append(row)
+                    total += 1
+                else:
+                    # No filter: the catalog already knows the row count, so read only this page
+                    # instead of walking the whole file for every request.
+                    if index < offset:
+                        continue
+                    if index >= offset + limit:
+                        break
                     page.append(row)
-                total += 1
+            total = total if filtering else (stored_rows if stored_rows is not None else offset + len(page))
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Не удалось прочитать таблицу: {exc}") from exc
+    translated_cells = 0
+    if lang == "ru" and page:
+        from translation import translate_rows
+
+        page, translated_cells = translate_rows(page, columns)
     return {"table_name": table_name, "display_name": display_name, "layer": layer,
-            "columns": columns, "rows": page, "total": total, "offset": offset, "limit": limit}
+            "columns": columns, "rows": page, "total": total, "offset": offset, "limit": limit,
+            "truncated": truncated, "lang": lang, "translated_cells": translated_cells}
 
 
-@app.get("/api/dashboards/coal-mines")
-def coal_mines_dashboard(country: str = "", status: str = ""):
+@app.get("/api/translations/status")
+def translation_status():
+    """How much of the loaded data is already translated."""
     with connection() as conn, conn.cursor() as cur:
-        cur.execute("""SELECT gp.csv_path,f.filename FROM catalog.gold_products gp
-                       JOIN catalog.ingestion_runs r USING(run_id)
-                       JOIN catalog.datasets d ON d.dataset_id=r.dataset_id
-                       JOIN catalog.source_files f USING(source_file_id)
-                       WHERE r.status='succeeded' AND gp.product_code='coal_mine_register'
-                         AND d.dataset_code LIKE 'gem_global_coal_mine_tracker%'
-                       ORDER BY r.created_at DESC LIMIT 1""")
-        result = cur.fetchone()
-    if not result:
-        return {"available": False, "message": "Сначала обработайте книгу Global Coal Mine Tracker."}
-    path = Path(result[0]).resolve()
-    if not path.is_relative_to(STORAGE_ROOT.resolve()) or not path.is_file():
-        raise HTTPException(status_code=404, detail="Gold-таблица шахт не найдена")
-    all_rows = []
-    with path.open("r", newline="", encoding="utf-8-sig") as stream:
-        all_rows = list(csv.DictReader(stream))
-    countries = sorted({row["country"] for row in all_rows if row.get("country")})
-    statuses = sorted({row["lifecycle_status"] for row in all_rows if row.get("lifecycle_status")})
-    filtered = [row for row in all_rows
-                if (not country or row.get("country") == country)
-                and (not status or row.get("lifecycle_status") == status)]
-    unique_ids = {row["gem_mine_id"] for row in filtered if row.get("gem_mine_id")}
-    duplicate_records = sum(1 for row in filtered if row.get("has_duplicate_mine_id", "").lower() == "true")
-    production_ids = {row["gem_mine_id"] for row in filtered
-                      if row.get("gem_mine_id") and row.get("production_mtpa")}
-    status_counts, country_ids, site_counts = {}, {}, {}
-    for row in filtered:
-        row_status = row.get("lifecycle_status") or "Не указан"
-        status_counts[row_status] = status_counts.get(row_status, 0) + 1
-        row_country = row.get("country") or "Не указана"
-        country_ids.setdefault(row_country, set())
-        if row.get("gem_mine_id"):
-            country_ids[row_country].add(row["gem_mine_id"])
-        site_status = row.get("mine_site_status")
-        if site_status:
-            site_counts[site_status] = site_counts.get(site_status, 0) + 1
-    return {
-        "available": True, "filename": result[1], "filters": {"countries": countries, "statuses": statuses},
-        "metrics": {"records": len(filtered), "unique_mines": len(unique_ids),
-                    "duplicate_records": duplicate_records, "mines_with_production": len(production_ids)},
-        "status_counts": [{"name": name, "count": count} for name, count in sorted(status_counts.items(), key=lambda x: -x[1])],
-        "country_counts": [{"name": name, "count": len(ids)} for name, ids in
-                           sorted(country_ids.items(), key=lambda x: -len(x[1]))[:12]],
-        "site_status_counts": [{"name": name, "count": count} for name, count in
-                               sorted(site_counts.items(), key=lambda x: -x[1])[:10]],
-    }
+        cur.execute("""SELECT status, count(*) FROM catalog.translations GROUP BY status""")
+        totals = {status: count for status, count in cur.fetchall()}
+        cur.execute("""
+            SELECT r.run_id, f.filename, r.translation_status, r.translation_count,
+                   count(ti.source_hash) AS total,
+                   count(*) FILTER (WHERE t.status='done') AS done
+              FROM catalog.ingestion_runs r
+              JOIN catalog.source_files f USING (source_file_id)
+              LEFT JOIN catalog.translation_items ti USING (run_id)
+              LEFT JOIN catalog.translations t USING (source_hash)
+             WHERE r.status='succeeded'
+             GROUP BY r.run_id, f.filename, r.translation_status, r.translation_count
+             ORDER BY r.created_at DESC
+             LIMIT 20
+        """)
+        runs = [{"run_id": str(row[0]), "filename": row[1], "status": row[2],
+                 "done": row[5], "total": row[4]} for row in cur.fetchall()]
+    pending_count = totals.get("pending", 0)
+    done_count = totals.get("done", 0)
+    return {"pending": pending_count, "done": done_count, "failed": totals.get("failed", 0),
+            "total": pending_count + done_count + totals.get("failed", 0), "runs": runs}
 
 
 @app.get("/api/runs/{run_id}/sheets/{sheet_version_id}/data")
-def download_sheet_data(run_id: str, sheet_version_id: int):
+def download_sheet_data(run_id: str, sheet_version_id: int, lang: str = "source"):
     with connection() as conn, conn.cursor() as cur:
         cur.execute("""SELECT sheet_name,layer,csv_path FROM catalog.sheet_versions
                        WHERE run_id=%s AND sheet_version_id=%s""", (run_id, sheet_version_id))
@@ -384,6 +408,12 @@ def download_sheet_data(run_id: str, sheet_version_id: int):
     if not path.is_relative_to(STORAGE_ROOT.resolve()) or not path.is_file():
         raise HTTPException(status_code=404, detail="CSV-файл не найден")
     safe_sheet_name = re.sub(r"[^A-Za-z0-9_-]+", "_", sheet_name).strip("_") or "sheet"
+    if lang == "ru":
+        from translation import write_translated_csv
+
+        destination = STORAGE_ROOT / "exports" / run_id / "translated" / f"{layer}_{safe_sheet_name}.csv"
+        write_translated_csv(path, destination, [])
+        return FileResponse(destination, filename=f"{layer}_{safe_sheet_name}_ru.csv", media_type="text/csv")
     return FileResponse(path, filename=f"{layer}_{safe_sheet_name}.csv", media_type="text/csv")
 
 

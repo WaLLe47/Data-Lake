@@ -32,6 +32,23 @@ services:
       - storage-data:/storage
     restart: "no"
 
+  seaweedfs:
+    image: chrislusf/seaweedfs:3.71
+    command: ["server", "-dir=/data", "-s3", "-s3.port=8333", "-s3.config=/etc/seaweedfs/s3.json", "-master.volumeSizeLimitMB=1024"]
+    ports:
+      - "19333:9333"   # master
+      - "18333:8333"   # S3 API
+      - "18888:8888"   # filer UI
+    volumes:
+      - seaweed-data:/data
+      - ./config/seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O-", "http://127.0.0.1:9333/cluster/status"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
   spark-worker:
     image: apache/spark:3.5.4-scala2.12-java17-python3-ubuntu
     group_add:
@@ -77,13 +94,20 @@ services:
       AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?Set AIRFLOW_ADMIN_PASSWORD in .env}
       AIRFLOW_CONN_SPARK_DEFAULT: spark://spark%3A%2F%2Fspark-master%3A7077?deploy-mode=client&spark-binary=spark-submit
       CATALOG_DATABASE_URL: postgresql://airflow:${POSTGRES_PASSWORD}@postgres:5432/airflow
-      DEEPL_API_KEY: ${DEEPL_API_KEY:-}
       AIRFLOW_API_URL: http://airflow-webserver:8080
       JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
       PYSPARK_PYTHON: python3
       PYSPARK_DRIVER_PYTHON: python3
       PYTHONPATH: /opt/energy/src
       AIRFLOW_UID: ${AIRFLOW_UID:-50000}
+      S3_ENDPOINT: http://seaweedfs:8333
+      S3_BUCKET: ${S3_BUCKET:-data-lake}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-datalake}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-datalake-local-secret}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_RAW_PREFIX: raw
+      # Empty = Delta on the local volume; set to s3a://data-lake/delta to keep tables in SeaweedFS.
+      DELTA_ROOT: ${DELTA_ROOT:-}
     volumes: &airflow-volumes
       - ./dags:/opt/airflow/dags
       - ./logs/airflow:/opt/airflow/logs
@@ -132,6 +156,8 @@ services:
         condition: service_started
       spark-worker:
         condition: service_started
+      seaweedfs:
+        condition: service_healthy
     restart: unless-stopped
 
   api:
@@ -145,6 +171,14 @@ services:
       AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD}
       GEM_DATASET_FILE: Global-Coal-Plant-Tracker-July-2026.xlsx
       PYTHONUNBUFFERED: "1"
+      S3_ENDPOINT: http://seaweedfs:8333
+      S3_BUCKET: ${S3_BUCKET:-data-lake}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-datalake}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-datalake-local-secret}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_RAW_PREFIX: raw
+      # Empty = Delta on the local volume; set to s3a://data-lake/delta to keep tables in SeaweedFS.
+      DELTA_ROOT: ${DELTA_ROOT:-}
     ports:
       - "8000:8000"
     volumes:
@@ -157,6 +191,8 @@ services:
         condition: service_healthy
       airflow-webserver:
         condition: service_healthy
+      seaweedfs:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
       interval: 20s
@@ -165,23 +201,26 @@ services:
     restart: unless-stopped
 
   translator:
-    profiles: ["translate"]
     build:
       context: .
       dockerfile: Dockerfile.translate
     environment:
       CATALOG_DATABASE_URL: postgresql://airflow:${POSTGRES_PASSWORD}@postgres:5432/airflow
-      TRANSLATION_PROVIDER: ${TRANSLATION_PROVIDER:-nllb}
-      NLLB_THREADS: ${NLLB_THREADS:-4}
-      DEEPL_API_KEY: ${DEEPL_API_KEY:-}
+      OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:7b}
+      TRANSLATION_BATCH: ${TRANSLATION_BATCH:-25}
+      TRANSLATION_INTERVAL: ${TRANSLATION_INTERVAL:-10}
+      PYTHONUNBUFFERED: "1"
     volumes:
       - ./src:/opt/energy/src:ro
-      - ./models:/opt/energy/models
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       postgres:
         condition: service_healthy
-    restart: "no"
+    restart: unless-stopped
 
 volumes:
   postgres-data:
   storage-data:
+  seaweed-data:

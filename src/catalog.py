@@ -152,33 +152,43 @@ CREATE TABLE IF NOT EXISTS catalog.schema_snapshots (
     snapshot JSONB NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE TABLE IF NOT EXISTS catalog.translations (
-    source_hash CHAR(64) NOT NULL,
-    target_lang TEXT NOT NULL DEFAULT 'ru',
-    source_text TEXT NOT NULL,
-    translated_text TEXT,
-    detected_lang TEXT,
-    provider TEXT,
-    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','done','failed')),
-    priority SMALLINT NOT NULL DEFAULT 1,
-    char_count INTEGER NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    translated_at TIMESTAMPTZ,
-    PRIMARY KEY (source_hash, target_lang)
-);
-CREATE INDEX IF NOT EXISTS translations_pending_idx ON catalog.translations(priority, char_count) WHERE status = 'pending';
-CREATE OR REPLACE VIEW catalog.field_definitions_ru AS
-SELECT f.*, t.translated_text AS definition_ru
-FROM catalog.field_definitions f
-LEFT JOIN catalog.translations t
-  ON t.target_lang = 'ru'
- AND t.source_hash = encode(sha256(convert_to(normalize(btrim(f.definition), NFC), 'UTF8')), 'hex');
 CREATE INDEX IF NOT EXISTS field_definitions_run_idx ON catalog.field_definitions(run_id,sheet_name);
 CREATE INDEX IF NOT EXISTS schema_snapshots_slug_idx ON catalog.schema_snapshots(tracker_slug);
 CREATE INDEX IF NOT EXISTS column_profiles_run_idx ON catalog.column_profiles(run_id,sheet_name);
 CREATE INDEX IF NOT EXISTS gold_products_run_idx ON catalog.gold_products(run_id,product_code);
 CREATE INDEX IF NOT EXISTS ingestion_runs_created_idx ON catalog.ingestion_runs(created_at DESC);
 CREATE INDEX IF NOT EXISTS source_files_sha_idx ON catalog.source_files(sha256);
+CREATE TABLE IF NOT EXISTS catalog.translations (
+    source_hash CHAR(64) PRIMARY KEY,
+    source_text TEXT NOT NULL,
+    translated_text TEXT,
+    provider TEXT,
+    status TEXT NOT NULL DEFAULT 'pending'
+      CHECK (status IN ('pending','done','failed')),
+    attempts SMALLINT NOT NULL DEFAULT 0,
+    priority SMALLINT NOT NULL DEFAULT 1,
+    char_count INTEGER NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS translations_pending_idx
+    ON catalog.translations(status, priority, char_count);
+CREATE TABLE IF NOT EXISTS catalog.translation_items (
+    run_id UUID NOT NULL REFERENCES catalog.ingestion_runs(run_id) ON DELETE CASCADE,
+    sheet_version_id BIGINT NOT NULL REFERENCES catalog.sheet_versions(sheet_version_id) ON DELETE CASCADE,
+    sheet_name TEXT NOT NULL,
+    column_name TEXT NOT NULL,
+    source_hash CHAR(64) NOT NULL REFERENCES catalog.translations(source_hash) ON DELETE CASCADE,
+    PRIMARY KEY (run_id, sheet_version_id, column_name, source_hash)
+);
+CREATE INDEX IF NOT EXISTS translation_items_hash_idx ON catalog.translation_items(source_hash);
+CREATE INDEX IF NOT EXISTS translation_items_run_idx ON catalog.translation_items(run_id);
+ALTER TABLE catalog.ingestion_runs ADD COLUMN IF NOT EXISTS translation_status TEXT NOT NULL DEFAULT 'not_requested';
+ALTER TABLE catalog.ingestion_runs ADD COLUMN IF NOT EXISTS translation_count BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE catalog.ingestion_runs DROP CONSTRAINT IF EXISTS ingestion_runs_translation_status_check;
+ALTER TABLE catalog.ingestion_runs ADD CONSTRAINT ingestion_runs_translation_status_check
+    CHECK (translation_status IN ('not_requested','queued','running','succeeded','partial','failed')) NOT VALID;
+ALTER TABLE catalog.ingestion_runs VALIDATE CONSTRAINT ingestion_runs_translation_status_check;
 """
 
 
