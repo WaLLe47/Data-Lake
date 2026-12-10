@@ -100,11 +100,16 @@ def translate_batch(rows):
 
 
 def try_translate(batch):
+    """Returns (results, rejected), or None when the model is unreachable.
+
+    A transport error is not the fault of the values themselves, so they must stay
+    pending instead of being marked failed.
+    """
     try:
         return translate_batch(batch)
     except Exception as exc:
         print(f"WARNING: Ollama request failed: {exc}", flush=True)
-        return [], list(batch)
+        return None
 
 
 def cycle():
@@ -113,13 +118,19 @@ def cycle():
         return 0
     done = 0
     for batch in build_batches(rows):
-        results, rejected = try_translate(batch)
+        outcome = try_translate(batch)
+        if outcome is None:
+            return done
+        results, rejected = outcome
         # A big batch that mostly failed is usually a truncated JSON answer: retry in halves.
         if rejected and len(rejected) > len(batch) // 2 and len(batch) > 1:
             results, rejected = [], []
             half = max(1, len(batch) // 2)
             for part in (batch[:half], batch[half:]):
-                part_results, part_rejected = try_translate(part)
+                part_outcome = try_translate(part)
+                if part_outcome is None:
+                    return done
+                part_results, part_rejected = part_outcome
                 results += part_results
                 rejected += part_rejected
         save(results)
