@@ -4,6 +4,7 @@ import hashlib
 import csv
 import os
 import re
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -11,6 +12,7 @@ import psycopg2
 import requests
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from starlette.background import BackgroundTask
 from openpyxl import load_workbook
 from psycopg2.extras import RealDictCursor, Json
 
@@ -411,9 +413,15 @@ def download_sheet_data(run_id: str, sheet_version_id: int, lang: str = "source"
     if lang == "ru":
         from translation import write_translated_csv
 
-        destination = STORAGE_ROOT / "exports" / run_id / "translated" / f"{layer}_{safe_sheet_name}.csv"
+        # The API mounts the data volume read-only, so the translated copy is built in a
+        # temporary file and removed as soon as the response has been sent.
+        handle, temporary = tempfile.mkstemp(prefix="translated_", suffix=".csv")
+        os.close(handle)
+        destination = Path(temporary)
         write_translated_csv(path, destination, [])
-        return FileResponse(destination, filename=f"{layer}_{safe_sheet_name}_ru.csv", media_type="text/csv")
+        return FileResponse(destination, filename=f"{layer}_{safe_sheet_name}_ru.csv",
+                            media_type="text/csv",
+                            background=BackgroundTask(destination.unlink, missing_ok=True))
     return FileResponse(path, filename=f"{layer}_{safe_sheet_name}.csv", media_type="text/csv")
 
 

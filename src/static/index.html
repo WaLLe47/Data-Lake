@@ -71,7 +71,7 @@
 <body>
 <header><div class="shell header-inner">
   <div class="brand"><div class="brand-mark">EDL</div><span>Energy Data Lake</span></div>
-  <nav class="top"><a class="active" href="/">Дашборд</a><a href="/admin">Загрузка</a></nav>
+  <nav class="top"><a class="active" href="/">Дашборд</a><a href="#tables">Таблицы</a><a href="/admin">Загрузка</a></nav>
   <div class="health"><span class="dot" id="health-dot"></span><span id="health">Подключение…</span></div>
 </div></header>
 <main class="shell">
@@ -157,14 +157,15 @@ const statusNames={succeeded:'Готово',failed:'Ошибка',running:'В р
 let CATALOG=[],INSIGHT=null,tables=[],tableOffset=0,tableLimit=50,lastRunCount=-1,tablesLoaded=false;
 
 function switchPage(name){
-  document.querySelectorAll('.top a').forEach(a=>a.classList.toggle('active',(a.getAttribute('href')==='/'&&name==='dashboard')||(a.getAttribute('href')==='/admin'&&name==='loads')));
+  document.querySelectorAll('.top a').forEach(a=>a.classList.toggle('active',(a.getAttribute('href')==='/'&&name==='dashboard')||(a.getAttribute('href')==='#tables'&&name==='tables')||(a.getAttribute('href')==='/admin'&&name==='loads')));
   document.querySelectorAll('.page').forEach(p=>p.classList.toggle('active',p.id==='page-'+name));
   if(name==='tables'&&!tablesLoaded)loadTables();
   if(name==='loads')loadRuns();
 }
 document.querySelectorAll('nav.top a').forEach(a=>a.onclick=e=>{const href=a.getAttribute('href');
   if(href==='/'){e.preventDefault();switchPage('dashboard');loadDashboard()}
-  if(href==='/admin'){e.preventDefault();switchPage('loads')}});
+  else if(href==='#tables'){e.preventDefault();switchPage('tables')}
+  else if(href==='/admin'){e.preventDefault();switchPage('loads')}});
 
 function currentSheet(){const d=CATALOG.find(x=>x.code===$('ds').value);return d?d.sheets.find(s=>s.name===$('sh').value):null}
 function loadCatalog(){const ds=$('ds');ds.innerHTML=CATALOG.map(d=>`<option value="${esc(d.code)}">${esc(d.name)}</option>`).join('');fillSheets()}
@@ -339,7 +340,8 @@ async function health(){try{const h=await api('/api/health');const ok=h.status==
   $('health-dot').classList.toggle('ok',ok)}catch(e){$('health').textContent='Нет подключения'}}
 
 (async()=>{await refreshCatalog();await loadRuns();health();setInterval(loadRuns,10000);
-  if(location.pathname.startsWith('/admin'))switchPage('loads')})();
+  if(location.pathname.startsWith('/admin'))switchPage('loads');
+  if(location.hash==='#tables')switchPage('tables')})();
 </script>
 </body>
 </html>
