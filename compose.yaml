@@ -76,11 +76,21 @@ services:
       - -c
       - |
         set -e
+        echo "=== [1/3] Airflow database migration ==="
         airflow db migrate
+        echo "=== [2/3] Airflow admin user ==="
         if ! airflow users list --output json | grep -q "$$AIRFLOW_ADMIN_USERNAME"; then
           airflow users create --username "$$AIRFLOW_ADMIN_USERNAME" --password "$$AIRFLOW_ADMIN_PASSWORD" --firstname Energy --lastname Admin --role Admin --email admin@localhost
         fi
-        python /opt/energy/src/catalog.py init
+        echo "=== [3/3] Data catalog schema ==="
+        ok=0
+        for attempt in 1 2 3; do
+          if python /opt/energy/src/catalog.py init; then ok=1; break; fi
+          echo "catalog init failed (attempt $$attempt), retrying..."
+          sleep 3
+        done
+        test "$$ok" = "1"
+        echo "=== init finished ===" 
     environment: &airflow-env
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"

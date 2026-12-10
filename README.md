@@ -145,6 +145,79 @@ python -m pytest -q tests
 
 Интеграционные проверки требуют запущенного PostgreSQL: см. `tests/integration_*.py`.
 
+
+## Перенос на другую машину
+
+1. Установите Docker Desktop (Windows/macOS) или Docker Engine + Compose v2 (Linux).
+2. Склонируйте репозиторий и создайте `.env`:
+
+```powershell
+git clone https://github.com/WaLLe47/Data-Lake.git
+cd Data-Lake
+Copy-Item .env.example .env
+```
+
+3. В `.env` замените **все** заглушки:
+   - `POSTGRES_PASSWORD` — только буквы и цифры, без `@ : / # ?`;
+   - `AIRFLOW_FERNET_KEY` — сгенерировать:
+     `docker run --rm apache/airflow:2.10.5-python3.10 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`
+     (строка из 44 символов, заканчивается на `=`);
+   - `AIRFLOW_WEBSERVER_SECRET_KEY` — любая длинная случайная строка;
+   - `AIRFLOW_ADMIN_USERNAME`, `AIRFLOW_ADMIN_PASSWORD`.
+4. Запустите:
+
+```powershell
+docker compose up -d --build
+```
+
+Первый запуск собирает образы (3–5 минут) и создаёт схему базы.
+
+5. Для перевода установите Ollama и модель:
+
+```powershell
+ollama pull qwen2.5:7b
+```
+
+Если данные с прошлой машины не нужны — всё, система пустая.
+
+### Если нужно перенести данные
+
+```powershell
+# на старой машине
+docker compose exec -T postgres pg_dump -U airflow -d airflow -Fc > backup.dump
+
+# на новой (после первого успешного запуска)
+docker compose cp backup.dump postgres:/tmp/backup.dump
+docker compose exec -T postgres pg_restore -U airflow -d airflow --clean --if-exists /tmp/backup.dump
+docker compose restart api airflow-scheduler
+```
+
+Файлы RAW/Delta переносятся отдельно: их проще загрузить заново из исходных книг.
+
+## Если `airflow-init` завершился с ошибкой
+
+Сначала посмотрите причину:
+
+```powershell
+docker compose logs airflow-init --tail 100
+```
+
+Типичные случаи:
+
+| В логе | Причина | Что делать |
+|---|---|---|
+| `Fernet key must be 32 url-safe base64-encoded bytes` | в `.env` осталась заглушка `AIRFLOW_FERNET_KEY` | сгенерировать ключ командой выше и перезапустить `docker compose up -d` |
+| `password authentication failed` | том PostgreSQL уже создан с другим паролем | либо вернуть прежний `POSTGRES_PASSWORD`, либо `docker compose down -v` (удалит данные) |
+| `invalid DSN` / ошибка подключения | в пароле есть `@`, `:`, `/`, `#` | заменить пароль на буквы и цифры |
+| `catalog init failed` | ошибка SQL в каталоге | смотреть текст ошибки выше; обычно несовместимая версия PostgreSQL |
+
+После исправления `.env`:
+
+```powershell
+docker compose down
+docker compose up -d
+```
+
 ## Ограничения прототипа
 
 - Одна машина, без резервирования и резервного копирования.
