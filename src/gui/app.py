@@ -92,7 +92,6 @@ def serve_layout():
         dcc.Store(id="table-offset", data=0),
         dcc.Store(id="object-query-store", data={"q": "", "n": 0}),
         dcc.Store(id="object-selected", data=None),
-        dcc.Store(id="map-country", data=None),
         dcc.Interval(id="runs-tick", interval=10_000, n_intervals=0),
         dcc.Interval(id="health-tick", interval=60_000, n_intervals=0),
         html.Button(id="runs-now", n_clicks=0, style={"display": "none"}),
@@ -237,9 +236,11 @@ def objects_tab():
         ]),
         html.Div(className="card", children=[
             html.H2("Карта"),
-            html.P("клик по точке открывает её паспорт; слой «Спутник / Схема» — "
-                   "в левом верхнем углу карты", className="sub"),
-            html.Div(id="object-map-wrap", children=components.map_skeleton()),
+            html.P("выбранный объект; слой «Спутник / Схема» — в правом верхнем "
+                   "углу карты", className="sub"),
+            html.Div(id="object-map-wrap",
+                     children=html.Div("Карта появится после выбора объекта",
+                                       className="empty")),
             html.Div(id="object-map-caption", className="sub",
                      style={"marginTop": "6px"}),
         ]),
@@ -281,16 +282,6 @@ def loads_tab():
 def switch_page(_dashboard, _tables, _objects, _loads):
     trigger = _triggered() or "nav-dashboard"
     return str(trigger).replace("nav-", "", 1)
-
-
-def resize_map(page, current):
-    """Ask Leaflet to re-measure.
-
-    The map lives on a hidden page at startup, so it mounts with a 0×0 container
-    and renders no tiles. React-Leaflet calls ``invalidateSize`` whenever this
-    prop changes, so bumping it on a page switch fixes the blank map.
-    """
-    return int(current or 0) + 1
 
 
 def apply_page(page):
@@ -508,50 +499,28 @@ def select_object(_clicks):
     return index if index else no_update
 
 
-def pick_map_point(_clicks):
-    """Clicking a dot on the map opens that object's passport."""
-    index = _pattern_index()
-    return index if index else no_update
+def show_object(object_id, datasets=None):
+    """Passport, a map with only the selected object and its sources.
 
-
-def show_object(object_id, datasets=None, shown=None):
-    """Passport, selected marker and — only when the country changes — the dots.
-
-    Rebuilding the whole map on every click re-mounted Leaflet with thousands of
-    markers and froze the browser, so the map itself is static and the dots are
-    refreshed only when the country or the book filter changes.
+    The map is rebuilt per selection: dash-leaflet treats most marker props as
+    mount-only, so a static map with a separately updated layer showed no points
+    at all. One marker per map is also cheap, so there is nothing to freeze.
     """
-    nothing = (html.Div("Выберите объект", className="empty"),
-               no_update, no_update, no_update,
-               no_update, no_update, "—", html.Div("—", className="empty"),
-               no_update)
     if not object_id:
-        return nothing
+        return (html.Div("Выберите объект", className="empty"),
+                html.Div("Карта появится после выбора объекта", className="empty"),
+                "—", html.Div("—", className="empty"))
     try:
-        passport = data.object_passport(object_id, datasets=datasets)
+        passport = data.object_passport(object_id, datasets=datasets, with_points=False)
     except data.GuiDataError as exc:
         return (html.Div(str(exc), className="empty"),
-                no_update, no_update, no_update,
-                no_update, no_update, "—", html.Div("—", className="empty"),
-                no_update)
-
+                html.Div("Нет данных для карты", className="empty"),
+                "—", html.Div("—", className="empty"))
     context = passport.get("map") or {}
-    obj = passport.get("object") or {}
-    signature = {"country": obj.get("country"), "datasets": sorted(datasets or [])}
-    same = bool(shown) and shown == signature
-
-    points = no_update if same else components.map_markers(context)
-    center, zoom = components.map_focus(context)
-    has_coordinates = obj.get("latitude") is not None and obj.get("longitude") is not None
     return (components.passport_view(passport),
-            points,
-            [obj["latitude"], obj["longitude"]] if has_coordinates else no_update,
-            9 if has_coordinates else 0,
-            no_update if same or center is None else center,
-            no_update if same or zoom is None else zoom,
+            components.object_map(context),
             components.map_caption(context),
-            components.source_list(passport.get("sources")),
-            signature)
+            components.source_list(passport.get("sources")))
 
 
 def open_source(_clicks, apply_clicks):
@@ -611,13 +580,6 @@ def register_callbacks(app):
         Input("nav-objects", "n_clicks"),
         Input("nav-loads", "n_clicks"),
     )(switch_page)
-
-    app.callback(
-        Output("object-map", "invalidateSize"),
-        Input("page-store", "data"),
-        State("object-map", "invalidateSize"),
-        prevent_initial_call=True,
-    )(resize_map)
 
     app.callback(
         Output("page-dashboard", "className"),
@@ -737,24 +699,12 @@ def register_callbacks(app):
     )(select_object)
 
     app.callback(
-        Output("object-selected", "data", allow_duplicate=True),
-        Input({"type": "map-point", "index": ALL}, "n_clicks"),
-        prevent_initial_call=True,
-    )(pick_map_point)
-
-    app.callback(
         Output("object-passport", "children"),
-        Output("object-map-points", "children"),
-        Output("object-map-selected", "center"),
-        Output("object-map-selected", "radius"),
-        Output("object-map", "center"),
-        Output("object-map", "zoom"),
+        Output("object-map-wrap", "children"),
         Output("object-map-caption", "children"),
         Output("object-sources", "children"),
-        Output("map-country", "data"),
         Input("object-selected", "data"),
         Input("object-datasets", "value"),
-        State("map-country", "data"),
     )(show_object)
 
     app.callback(

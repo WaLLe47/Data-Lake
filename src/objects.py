@@ -382,7 +382,7 @@ def read_row(csv_path, row_number):
     return {}
 
 
-def object_passport(object_id, datasets=None):
+def object_passport(object_id, datasets=None, with_points=True):
     """Everything the card needs: identity, sources, the original row and the map."""
     object_id = str(object_id or "").strip()
     rows = _query("SELECT * FROM catalog.objects WHERE object_id = %s", (object_id,))
@@ -425,18 +425,17 @@ def object_passport(object_id, datasets=None):
                          if hasattr(obj.get("updated_at"), "isoformat")
                          else str(obj.get("updated_at") or ""))
     return {"object": obj, "sources": sources, "attributes": attributes,
-            "map": map_context(object_id, datasets=datasets)}
+            "map": map_context(object_id, datasets=datasets, with_points=with_points)}
 
 
 MAP_POINTS_LIMIT = 5000
 
 
-def map_context(object_id, limit=MAP_POINTS_LIMIT, datasets=None):
-    """Every object of the same country (with coordinates) plus the object itself.
+def map_context(object_id, limit=MAP_POINTS_LIMIT, datasets=None, with_points=True):
+    """The object itself, the country bounding box and, optionally, its dots.
 
-    The map is drawn by Leaflet on a canvas, so a few thousand markers stay
-    interactive; the limit is a guard for very large countries and the caption
-    reports "N из M", so the map never hides data silently.
+    The GUI shows only the selected marker, so it passes ``with_points=False``:
+    the bounding box still centres the map without shipping thousands of points.
     """
     rows = _query("""SELECT o.object_id, o.name, o.country, o.latitude, o.longitude
                        FROM catalog.objects o WHERE o.object_id = %s""", (object_id,))
@@ -452,13 +451,14 @@ def map_context(object_id, limit=MAP_POINTS_LIMIT, datasets=None):
             WHERE o.country = %(country)s AND o.object_id <> %(object_id)s
               AND o.latitude IS NOT NULL AND o.longitude IS NOT NULL
               {books}"""
-        points = _query(f"""
-            SELECT o.object_id, o.name, o.country, o.latitude, o.longitude
-              FROM catalog.objects o
-              {where}
-             ORDER BY o.object_id
-             LIMIT %(limit)s
-        """, params)
+        if with_points:
+            points = _query(f"""
+                SELECT o.object_id, o.name, o.country, o.latitude, o.longitude
+                  FROM catalog.objects o
+                  {where}
+                 ORDER BY o.object_id
+                 LIMIT %(limit)s
+            """, params)
         stats = _query(f"""
             SELECT count(*) AS n,
                    min(o.latitude) AS min_lat, max(o.latitude) AS max_lat,

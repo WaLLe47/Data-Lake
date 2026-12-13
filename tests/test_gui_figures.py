@@ -113,46 +113,28 @@ def test_table_view_without_rows_explains_why():
     assert view.children == "По фильтру строк нет."
 
 
-def test_map_skeleton_has_tiles_and_empty_layers():
-    component = components.map_skeleton()
+def test_object_map_shows_only_the_selected_object():
+    component = components.object_map({
+        "points": [{"object_id": "L9", "latitude": 50.0, "longitude": 10.0}],
+        "center": {"object_id": "L1", "latitude": 51.0, "longitude": 7.0},
+        "total": 4228, "bounds": [[51.0, 7.0], [51.2, 7.2]],
+    })
     assert isinstance(component, dl.Map)
     layers = [child for child in component.children if isinstance(child, dl.LayersControl)]
-    assert len(layers) == 1
     assert [layer.name for layer in layers[0].children] == ["Спутник", "Схема"]
-    groups = [child for child in component.children if isinstance(child, dl.LayerGroup)]
-    assert len(groups) == 1 and groups[0].id == "object-map-points"
-    selected = [child for child in component.children if isinstance(child, dl.CircleMarker)]
-    assert len(selected) == 1
-    assert selected[0].id == "object-map-selected" and selected[0].radius == 0
+    markers = [child for child in component.children if isinstance(child, dl.CircleMarker)]
+    assert len(markers) == 1  # no country-wide dots, only the active object
+    assert list(markers[0].center) == [51.0, 7.0]
+    assert markers[0].radius == 9
+    assert component.bounds == [[51.0, 7.0], [51.2, 7.2]]
 
 
-def test_map_markers_build_one_clickable_dot_per_object():
-    markers = components.map_markers({"points": [
-        {"object_id": "L1", "latitude": 50.0, "longitude": 10.0},
-        {"object_id": "L2", "latitude": 50.1, "longitude": 10.1},
-        {"object_id": "L3", "latitude": None, "longitude": None},
-    ]})
-    assert len(markers) == 2
-    assert markers[0].id == {"type": "map-point", "index": "L1"}
-    assert markers[0].n_clicks == 0
+def test_object_map_without_coordinates_says_so():
+    view = components.object_map({"points": [], "center": {}})
+    assert view.children == "Нет координат для карты"
 
 
-def test_map_focus_fits_the_country():
-    center, zoom = components.map_focus({"bounds": [[47.0, 5.0], [55.0, 15.0]]})
-    assert center == [51.0, 10.0]
-    assert 2 <= zoom <= 9
-    assert components.map_focus({}) == (None, None)
-
-
-def test_map_caption_reports_shown_and_total():
-    caption = components.map_caption({
-        "points": [{"latitude": 50.0, "longitude": 10.0},
-                   {"latitude": 50.1, "longitude": 10.1}],
-        "center": {"latitude": 50.0, "longitude": 10.0},
-        "total": 4228,
-    })
-    assert caption == "★ выбранный объект · • 2 из 4\u00a0228 объектов страны"
-
-
-def test_map_caption_without_points():
-    assert components.map_caption({"points": [], "center": {}}) == "—"
+def test_map_caption_names_the_single_marker():
+    caption = components.map_caption({"center": {"latitude": 50.0, "longitude": 10.0}})
+    assert caption == "★ выбранный объект"
+    assert components.map_caption({"center": {}}) == "—"

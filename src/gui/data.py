@@ -78,9 +78,9 @@ def objects_count(query="", datasets=None):
     return _call("objects.count_objects", query, datasets)
 
 
-def object_passport(object_id, datasets=None):
+def object_passport(object_id, datasets=None, with_points=True):
     """Identity, sources, original row and map context of one object."""
-    return _call("objects.object_passport", object_id, datasets)
+    return _call("objects.object_passport", object_id, datasets, with_points)
 
 
 def index_objects():

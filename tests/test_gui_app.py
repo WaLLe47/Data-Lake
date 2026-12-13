@@ -14,6 +14,8 @@ os.environ.setdefault("CATALOG_DATABASE_URL", "postgresql://postgres:postgres@lo
 from gui import app as gui_app  # noqa: E402
 from gui import components, data as gui_data  # noqa: E402
 
+import dash_leaflet as dl  # noqa: E402
+
 CATALOG = [
     {"code": "coal", "name": "Уголь", "sheets": [{"name": "Mines", "rows": 120},
                                                  {"name": "Other", "rows": 5}]},
@@ -83,8 +85,7 @@ def test_layout_contains_every_component_the_callbacks_write_to(app):
         "table-offset", "translation-progress", "object-query", "object-query-store",
         "object-search-btn", "object-index-btn", "object-status", "object-results",
         "object-index-status", "object-more-btn", "object-datasets",
-        "object-selected", "object-passport", "object-map-wrap", "object-map",
-        "object-map-points", "object-map-selected", "map-country",
+        "object-selected", "object-passport", "object-map-wrap",
         "object-map-caption", "object-sources",
     }
     assert expected <= present
@@ -342,11 +343,6 @@ def test_switch_page_reads_the_clicked_nav_button(monkeypatch):
     assert gui_app.switch_page(None, None, None, None) == "dashboard"
 
 
-def test_resize_map_bumps_the_counter_so_leaflet_remeasures():
-    assert gui_app.resize_map("objects", None) == 1
-    assert gui_app.resize_map("dashboard", 4) == 5
-
-
 def test_apply_page_marks_one_page_and_one_nav_item_active():
     classes = gui_app.apply_page("objects")
     assert classes[:4] == ("page", "page", "page active", "page")
@@ -496,31 +492,19 @@ def _text(component):
     return ""
 
 
-def test_show_object_builds_the_card_the_markers_and_the_sources(monkeypatch):
+def test_show_object_builds_the_card_the_map_and_the_sources(monkeypatch):
     monkeypatch.setattr(gui_data, "object_passport", lambda object_id, **_kw: PASSPORT)
-    (card, markers, selected_center, selected_radius, map_center, map_zoom,
-     caption, sources, signature) = gui_app.show_object("G1000")
+    card, map_component, caption, sources = gui_app.show_object("G1000")
     assert any(getattr(child, "className", "") == "passport" for child in card.children)
     assert "Ayno Mena solar farm" in _text(card)
     assert "Afghanistan" in _text(card)
-    assert len(markers) == 1  # the neighbour; the selected object is its own marker
-    assert markers[0].id["index"] == "G2"
-    assert selected_center == [36.1, 69.2] and selected_radius == 9
-    assert map_center == pytest.approx([36.15, 69.25])
-    assert 2 <= map_zoom <= 9
-    assert caption.startswith("★ выбранный объект")
-    assert "1 из 2" in caption
+    assert isinstance(map_component, dl.Map)
+    markers = [child for child in map_component.children
+               if isinstance(child, dl.CircleMarker)]
+    assert len(markers) == 1  # only the selected object, no country dots
+    assert list(markers[0].center) == [36.1, 69.2]
+    assert caption == "★ выбранный объект"
     assert sources.children[1].children[1].id["type"] == "object-source"
-    assert signature == {"country": "Afghanistan", "datasets": []}
-
-
-def test_show_object_does_not_rebuild_the_points_of_the_same_country(monkeypatch):
-    monkeypatch.setattr(gui_data, "object_passport", lambda object_id, **_kw: PASSPORT)
-    answer = gui_app.show_object("G1000", shown={"country": "Afghanistan",
-                                                 "datasets": []})
-    markers, map_center, map_zoom = answer[1], answer[4], answer[5]
-    assert markers is no_update  # the dots stay as they are
-    assert map_center is no_update and map_zoom is no_update
 
 
 def test_source_list_counts_the_rows_and_shows_the_row_id():
@@ -558,26 +542,21 @@ def test_run_search_passes_the_selected_books(monkeypatch):
 def test_show_object_passes_the_selected_books(monkeypatch):
     seen = {}
 
-    def fake_passport(object_id, datasets=None):
+    def fake_passport(object_id, datasets=None, **_kw):
         seen["datasets"] = datasets
         return PASSPORT
 
     monkeypatch.setattr(gui_data, "object_passport", fake_passport)
-    answer = gui_app.show_object("G1000", datasets=["gem_a"])
+    gui_app.show_object("G1000", datasets=["gem_a"])
     assert seen["datasets"] == ["gem_a"]
-    assert answer[8] == {"country": "Afghanistan", "datasets": ["gem_a"]}
 
 
-def test_show_object_without_a_selection_keeps_the_map(monkeypatch):
-    (card, markers, selected_center, selected_radius, map_center, map_zoom,
-     caption, sources, signature) = gui_app.show_object(None)
+def test_show_object_without_a_selection_asks_for_one():
+    card, map_component, caption, sources = gui_app.show_object(None)
     assert card.children == "Выберите объект"
-    assert markers is no_update and selected_center is no_update
-    assert selected_radius is no_update
-    assert map_center is no_update and map_zoom is no_update
+    assert map_component.children == "Карта появится после выбора объекта"
     assert caption == "—"
     assert sources.children == "—"
-    assert signature is no_update
 
 
 def test_show_object_reports_a_missing_passport(monkeypatch):
@@ -585,12 +564,10 @@ def test_show_object_reports_a_missing_passport(monkeypatch):
         raise gui_data.GuiDataError("Объект не найден в паспортах")
 
     monkeypatch.setattr(gui_data, "object_passport", broken)
-    (card, markers, _center, _radius, _map_center, _zoom, caption,
-     _sources, signature) = gui_app.show_object("G0")
+    card, map_component, caption, _sources = gui_app.show_object("G0")
     assert "не найден" in card.children
-    assert markers is no_update
+    assert map_component.children == "Нет данных для карты"
     assert caption == "—"
-    assert signature is no_update
 
 
 def test_select_object_uses_the_clicked_button(monkeypatch):
@@ -600,13 +577,6 @@ def test_select_object_uses_the_clicked_button(monkeypatch):
 
 def test_select_object_ignores_rendering_without_a_click():
     assert gui_app.select_object(0) is no_update
-
-
-def test_pick_map_point_selects_the_clicked_marker(monkeypatch):
-    monkeypatch.setattr(gui_app, "_pattern_index", lambda: "L9")
-    assert gui_app.pick_map_point(1) == "L9"
-    monkeypatch.setattr(gui_app, "_pattern_index", lambda: None)
-    assert gui_app.pick_map_point(0) is no_update
 
 
 def test_open_source_jumps_to_the_table_with_the_search(monkeypatch):
