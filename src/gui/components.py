@@ -6,6 +6,7 @@ without a running server or a database.
 
 from datetime import datetime
 import json
+from urllib.parse import quote
 
 import dash_leaflet as dl
 from dash import html
@@ -333,17 +334,33 @@ def source_list(sources):
 
 # --- map -------------------------------------------------------------------
 
+PIN_SVG = (
+    "<svg xmlns='http://www.w3.org/2000/svg' width='30' height='42' "
+    "viewBox='0 0 30 42'>"
+    "<path d='M15 1C7.3 1 1 7.3 1 15c0 10.4 14 26 14 26s14-15.6 14-26"
+    "C29 7.3 22.7 1 15 1z' fill='#e8590c' stroke='#ffffff' stroke-width='2'/>"
+    "<circle cx='15' cy='15' r='5.5' fill='#ffffff'/>"
+    "</svg>"
+)
+PIN_ICON = {
+    "iconUrl": "data:image/svg+xml;charset=utf-8," + quote(PIN_SVG),
+    "iconSize": [30, 42],
+    "iconAnchor": [15, 42],
+    "popupAnchor": [0, -38],
+}
+
+
 def _base_layer(title, url, attribution, checked=False):
     tile = dl.TileLayer(url=url, attribution=attribution, maxZoom=19)
     return dl.BaseLayer(children=[tile], name=title, checked=checked)
 
 
 def object_map(context, height="460px"):
-    """Leaflet map with the selected object only.
+    """Leaflet map with the selected object only, centred on that object.
 
-    Rebuilt on every selection: dash-leaflet applies most marker props only when
-    the component mounts, so updating a shared layer after mount left the map
-    empty. One marker is cheap, so nothing is re-rendered in bulk.
+    ``center``/``zoom`` are sent instead of ``bounds``: dash-leaflet skips the
+    centring effect when the bounds do not change, so picking another object of
+    the same country left the view where it was.
     """
     context = context or {}
     center = context.get("center") or {}
@@ -357,15 +374,11 @@ def object_map(context, height="460px"):
             _base_layer("Спутник", TILE_SATELLITE, SATELLITE_ATTRIBUTION, checked=True),
             _base_layer("Схема", TILE_SCHEME, SCHEME_ATTRIBUTION),
         ]),
-        dl.CircleMarker(center=[latitude, longitude], radius=9,
-                        color="#c2410c", fillColor="#f97316", fillOpacity=0.95,
-                        weight=2),
+        dl.Marker(position=[latitude, longitude], icon=PIN_ICON),
     ]
-    options = {"center": [latitude, longitude], "zoom": 9}
-    if context.get("bounds"):
-        options = {"bounds": context["bounds"]}
     return dl.Map(children=layers, preferCanvas=True,
-                  style={"height": height, "width": "100%"}, **options)
+                  center=[latitude, longitude], zoom=11,
+                  style={"height": height, "width": "100%"})
 
 
 def map_caption(context):

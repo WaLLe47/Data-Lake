@@ -500,9 +500,10 @@ def test_show_object_builds_the_card_the_map_and_the_sources(monkeypatch):
     assert "Afghanistan" in _text(card)
     assert isinstance(map_component, dl.Map)
     markers = [child for child in map_component.children
-               if isinstance(child, dl.CircleMarker)]
+               if isinstance(child, dl.Marker)]
     assert len(markers) == 1  # only the selected object, no country dots
-    assert list(markers[0].center) == [36.1, 69.2]
+    assert list(markers[0].position) == [36.1, 69.2]
+    assert list(map_component.center) == [36.1, 69.2]
     assert caption == "★ выбранный объект"
     assert sources.children[1].children[1].id["type"] == "object-source"
 

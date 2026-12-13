@@ -122,11 +122,14 @@ def test_object_map_shows_only_the_selected_object():
     assert isinstance(component, dl.Map)
     layers = [child for child in component.children if isinstance(child, dl.LayersControl)]
     assert [layer.name for layer in layers[0].children] == ["Спутник", "Схема"]
-    markers = [child for child in component.children if isinstance(child, dl.CircleMarker)]
+    markers = [child for child in component.children if isinstance(child, dl.Marker)]
     assert len(markers) == 1  # no country-wide dots, only the active object
-    assert list(markers[0].center) == [51.0, 7.0]
-    assert markers[0].radius == 9
-    assert component.bounds == [[51.0, 7.0], [51.2, 7.2]]
+    assert list(markers[0].position) == [51.0, 7.0]
+    assert markers[0].icon["iconUrl"].startswith("data:image/svg+xml")
+    # centred on the object, not on the country bbox: another object moves the view
+    assert list(component.center) == [51.0, 7.0]
+    assert component.zoom == 11
+    assert getattr(component, "bounds", None) is None
 
 
 def test_object_map_without_coordinates_says_so():
