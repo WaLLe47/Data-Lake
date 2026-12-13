@@ -12,4 +12,5 @@ models/
 backups/
 acl-recovery/
 .pytest_cache/
+pytest-of-*/
 tests/__pycache__/

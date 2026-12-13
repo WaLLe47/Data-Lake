@@ -92,6 +92,7 @@ def serve_layout():
         dcc.Store(id="table-offset", data=0),
         dcc.Store(id="object-query-store", data={"q": "", "n": 0}),
         dcc.Store(id="object-selected", data=None),
+        dcc.Store(id="map-country", data=None),
         dcc.Interval(id="runs-tick", interval=10_000, n_intervals=0),
         dcc.Interval(id="health-tick", interval=60_000, n_intervals=0),
         html.Button(id="runs-now", n_clicks=0, style={"display": "none"}),
@@ -238,9 +239,7 @@ def objects_tab():
             html.H2("Карта"),
             html.P("клик по точке открывает её паспорт; слой «Спутник / Схема» — "
                    "в левом верхнем углу карты", className="sub"),
-            html.Div(id="object-map-wrap",
-                     children=html.Div("Карта появится после выбора объекта",
-                                       className="empty")),
+            html.Div(id="object-map-wrap", children=components.map_skeleton()),
             html.Div(id="object-map-caption", className="sub",
                      style={"marginTop": "6px"}),
         ]),
@@ -505,22 +504,44 @@ def pick_map_point(_clicks):
     return index if index else no_update
 
 
-def show_object(object_id, datasets=None):
+def show_object(object_id, datasets=None, shown=None):
+    """Passport, selected marker and — only when the country changes — the dots.
+
+    Rebuilding the whole map on every click re-mounted Leaflet with thousands of
+    markers and froze the browser, so the map itself is static and the dots are
+    refreshed only when the country or the book filter changes.
+    """
+    nothing = (html.Div("Выберите объект", className="empty"),
+               no_update, no_update, no_update,
+               no_update, no_update, "—", html.Div("—", className="empty"),
+               no_update)
     if not object_id:
-        return (html.Div("Выберите объект", className="empty"),
-                html.Div("Карта появится после выбора объекта", className="empty"),
-                "—", html.Div("—", className="empty"))
+        return nothing
     try:
         passport = data.object_passport(object_id, datasets=datasets)
     except data.GuiDataError as exc:
         return (html.Div(str(exc), className="empty"),
-                html.Div("Нет данных для карты", className="empty"),
-                "—", html.Div("—", className="empty"))
-    context = passport.get("map")
+                no_update, no_update, no_update,
+                no_update, no_update, "—", html.Div("—", className="empty"),
+                no_update)
+
+    context = passport.get("map") or {}
+    obj = passport.get("object") or {}
+    signature = {"country": obj.get("country"), "datasets": sorted(datasets or [])}
+    same = bool(shown) and shown == signature
+
+    points = no_update if same else components.map_markers(context)
+    center, zoom = components.map_focus(context)
+    has_coordinates = obj.get("latitude") is not None and obj.get("longitude") is not None
     return (components.passport_view(passport),
-            components.object_map(context),
+            points,
+            [obj["latitude"], obj["longitude"]] if has_coordinates else no_update,
+            9 if has_coordinates else 0,
+            no_update if same or center is None else center,
+            no_update if same or zoom is None else zoom,
             components.map_caption(context),
-            components.source_list(passport.get("sources")))
+            components.source_list(passport.get("sources")),
+            signature)
 
 
 def open_source(_clicks, apply_clicks):
@@ -706,11 +727,17 @@ def register_callbacks(app):
 
     app.callback(
         Output("object-passport", "children"),
-        Output("object-map-wrap", "children"),
+        Output("object-map-points", "children"),
+        Output("object-map-selected", "center"),
+        Output("object-map-selected", "radius"),
+        Output("object-map", "center"),
+        Output("object-map", "zoom"),
         Output("object-map-caption", "children"),
         Output("object-sources", "children"),
+        Output("map-country", "data"),
         Input("object-selected", "data"),
         Input("object-datasets", "value"),
+        State("map-country", "data"),
     )(show_object)
 
     app.callback(

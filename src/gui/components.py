@@ -6,6 +6,7 @@ without a running server or a database.
 
 from datetime import datetime
 import json
+import math
 
 import dash_leaflet as dl
 from dash import html
@@ -343,44 +344,59 @@ def _base_layer(title, url, attribution, checked=False):
     return dl.BaseLayer(children=[tile], name=title, checked=checked)
 
 
-def object_map(context, height="460px"):
-    """Leaflet map: every object of the country, with satellite or scheme tiles."""
-    context = context or {}
-    points = _plottable(context.get("points"))
-    center = context.get("center") or {}
-    has_center = (center.get("latitude") is not None
-                  and center.get("longitude") is not None)
-    if not points and not has_center:
-        return html.Div("Нет координат для карты", className="empty")
+def map_skeleton(height="460px"):
+    """The Leaflet map itself, built once.
 
-    layers = [
-        dl.LayersControl(children=[
-            _base_layer("Спутник", TILE_SATELLITE, SATELLITE_ATTRIBUTION, checked=True),
-            _base_layer("Схема", TILE_SCHEME, SCHEME_ATTRIBUTION),
+    Markers live in their own LayerGroup and the selected object is its own
+    CircleMarker, so picking another point only moves one marker. Rebuilding the
+    whole map (with thousands of markers) on every click froze the browser.
+    """
+    return dl.Map(
+        id="object-map",
+        center=[20.0, 0.0],
+        zoom=3,
+        preferCanvas=True,
+        style={"height": height, "width": "100%"},
+        children=[
+            dl.LayersControl(children=[
+                _base_layer("Спутник", TILE_SATELLITE, SATELLITE_ATTRIBUTION, checked=True),
+                _base_layer("Схема", TILE_SCHEME, SCHEME_ATTRIBUTION),
+            ]),
+            dl.LayerGroup(id="object-map-points", children=[]),
+            dl.CircleMarker(id="object-map-selected", center=[20.0, 0.0], radius=0,
+                            color="#c2410c", fillColor="#f97316", fillOpacity=0.95,
+                            weight=2),
         ])
-    ]
-    layers += [
+
+
+def map_markers(context):
+    """All objects of the country as small clickable dots (LayerGroup children)."""
+    return [
         dl.CircleMarker(center=[point["latitude"], point["longitude"]],
                         radius=4, color="#1a4f75", fillColor="#1a4f75",
                         fillOpacity=0.55, weight=1,
                         id={"type": "map-point", "index": point.get("object_id")},
                         n_clicks=0)
-        for point in points
+        for point in _plottable((context or {}).get("points"))
     ]
-    if has_center:
-        layers.append(dl.CircleMarker(
-            center=[center["latitude"], center["longitude"]],
-            radius=9, color="#c2410c", fillColor="#f97316", fillOpacity=0.95, weight=2,
-            id={"type": "map-point", "index": center.get("object_id")}, n_clicks=0))
 
-    options = {
-        "center": [center.get("latitude") or 20.0, center.get("longitude") or 0.0],
-        "zoom": 4,
-    }
-    if context.get("bounds"):
-        options["bounds"] = context["bounds"]
-    return dl.Map(children=layers, preferCanvas=True,
-                  style={"height": height, "width": "100%"}, **options)
+
+def map_focus(context, width=1200, height=460):
+    """Centre and zoom for the country's bounding box.
+
+    Leaflet's fitBounds is client-side; the Dash callback needs plain numbers,
+    so the zoom is approximated from the box and the map size.
+    """
+    bounds = (context or {}).get("bounds")
+    if not bounds:
+        return None, None
+    (lat_min, lon_min), (lat_max, lon_max) = bounds
+    center = [(lat_min + lat_max) / 2, (lon_min + lon_max) / 2]
+    span_lon = max(lon_max - lon_min, 0.05)
+    span_lat = max(lat_max - lat_min, 0.05)
+    zoom_lon = math.log2(360.0 * width / (256.0 * span_lon))
+    zoom_lat = math.log2(180.0 * height / (256.0 * span_lat))
+    return center, max(2, min(9, int(round(min(zoom_lon, zoom_lat)))))
 
 
 def map_caption(context):

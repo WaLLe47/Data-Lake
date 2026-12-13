@@ -113,26 +113,35 @@ def test_table_view_without_rows_explains_why():
     assert view.children == "По фильтру строк нет."
 
 
-def test_object_map_renders_all_points_and_two_base_layers():
-    component = components.object_map({
-        "points": [{"object_id": f"L{index}", "latitude": 50 + index / 100,
-                    "longitude": 10 + index / 100} for index in range(3)],
-        "center": {"object_id": "L0", "latitude": 50.0, "longitude": 10.0},
-        "total": 3,
-        "bounds": [[49.9, 9.9], [50.2, 10.2]],
-    })
+def test_map_skeleton_has_tiles_and_empty_layers():
+    component = components.map_skeleton()
     assert isinstance(component, dl.Map)
     layers = [child for child in component.children if isinstance(child, dl.LayersControl)]
     assert len(layers) == 1
     assert [layer.name for layer in layers[0].children] == ["Спутник", "Схема"]
-    markers = [child for child in component.children if isinstance(child, dl.CircleMarker)]
-    assert len(markers) == 4  # three objects plus the selected one
-    assert markers[0].id == {"type": "map-point", "index": "L0"}
+    groups = [child for child in component.children if isinstance(child, dl.LayerGroup)]
+    assert len(groups) == 1 and groups[0].id == "object-map-points"
+    selected = [child for child in component.children if isinstance(child, dl.CircleMarker)]
+    assert len(selected) == 1
+    assert selected[0].id == "object-map-selected" and selected[0].radius == 0
 
 
-def test_object_map_without_coordinates_says_so():
-    view = components.object_map({"points": [], "center": {}})
-    assert view.children == "Нет координат для карты"
+def test_map_markers_build_one_clickable_dot_per_object():
+    markers = components.map_markers({"points": [
+        {"object_id": "L1", "latitude": 50.0, "longitude": 10.0},
+        {"object_id": "L2", "latitude": 50.1, "longitude": 10.1},
+        {"object_id": "L3", "latitude": None, "longitude": None},
+    ]})
+    assert len(markers) == 2
+    assert markers[0].id == {"type": "map-point", "index": "L1"}
+    assert markers[0].n_clicks == 0
+
+
+def test_map_focus_fits_the_country():
+    center, zoom = components.map_focus({"bounds": [[47.0, 5.0], [55.0, 15.0]]})
+    assert center == [51.0, 10.0]
+    assert 2 <= zoom <= 9
+    assert components.map_focus({}) == (None, None)
 
 
 def test_map_caption_reports_shown_and_total():
