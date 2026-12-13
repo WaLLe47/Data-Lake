@@ -19,6 +19,7 @@ from psycopg2.extras import RealDictCursor, Json
 from catalog import connection, get_dataset_id, init_catalog
 from dashboards import router as dashboards_router
 from insights import router as insights_router
+from objects import router as objects_router
 from objectstore import ObjectStore
 
 ROOT = Path("/opt/energy/data/landing/gem")
@@ -27,12 +28,30 @@ UPLOAD_DIR = ROOT / "uploads"
 STORAGE_ROOT = Path("/opt/energy/storage")
 DATASET_FILE = os.getenv("GEM_DATASET_FILE", "Global Coal Mine Tracker, August 2026.xlsx")
 AIRFLOW_URL = os.getenv("AIRFLOW_API_URL", "http://airflow-webserver:8080").rstrip("/")
-AIRFLOW_AUTH = (os.environ["AIRFLOW_ADMIN_USERNAME"], os.environ["AIRFLOW_ADMIN_PASSWORD"])
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+
+
+def airflow_auth():
+    """Airflow credentials, read on use so importing this module needs no environment."""
+    return (os.environ.get("AIRFLOW_ADMIN_USERNAME", "airflow"),
+            os.environ.get("AIRFLOW_ADMIN_PASSWORD", "airflow"))
+
 
 app = FastAPI(title="Energy Data Lake", version="0.1.0")
 app.include_router(dashboards_router)
 app.include_router(insights_router)
+app.include_router(objects_router)
+
+# The Dash front end lives in the same process and on the same port: its routes are
+# registered on this app under /dash, so the JSON API stays the only source of numbers.
+try:
+    from gui.app import create_app as create_dash_app
+
+    dash_app = create_dash_app(server=app, requests_pathname_prefix="/dash/",
+                               routes_pathname_prefix="/dash/")
+except Exception as exc:  # the API must start even when the optional GUI is missing
+    dash_app = None
+    print(f"WARNING: Dash GUI is disabled: {exc}")
 
 
 @app.on_event("startup")
@@ -186,7 +205,7 @@ def start_run(payload: dict):
     try:
         response = requests.post(
             f"{AIRFLOW_URL}/api/v1/dags/gem_ingestion/dagRuns",
-            auth=AIRFLOW_AUTH,
+            auth=airflow_auth(),
             json={"dag_run_id": airflow_run_id,
                   "conf": {"run_id": run_id, "filename": filename, "source_path": str(path)}},
             timeout=15,

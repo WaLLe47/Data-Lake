@@ -189,6 +189,34 @@ ALTER TABLE catalog.ingestion_runs DROP CONSTRAINT IF EXISTS ingestion_runs_tran
 ALTER TABLE catalog.ingestion_runs ADD CONSTRAINT ingestion_runs_translation_status_check
     CHECK (translation_status IN ('not_requested','queued','running','succeeded','partial','failed')) NOT VALID;
 ALTER TABLE catalog.ingestion_runs VALIDATE CONSTRAINT ingestion_runs_translation_status_check;
+CREATE TABLE IF NOT EXISTS catalog.objects (
+    object_id TEXT PRIMARY KEY,
+    object_type TEXT,
+    name TEXT,
+    country TEXT,
+    latitude DOUBLE PRECISION,
+    longitude DOUBLE PRECISION,
+    wiki_url TEXT,
+    kind TEXT,
+    dataset_code TEXT,
+    sheet_name TEXT,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS objects_name_idx ON catalog.objects (lower(name));
+CREATE INDEX IF NOT EXISTS objects_country_idx ON catalog.objects (country);
+CREATE TABLE IF NOT EXISTS catalog.object_rows (
+    object_id TEXT NOT NULL,
+    source_id TEXT,
+    run_id UUID NOT NULL REFERENCES catalog.ingestion_runs(run_id) ON DELETE CASCADE,
+    dataset_code TEXT,
+    sheet_name TEXT,
+    row_number INTEGER NOT NULL,
+    PRIMARY KEY (object_id, run_id, sheet_name, row_number)
+);
+CREATE INDEX IF NOT EXISTS object_rows_object_idx ON catalog.object_rows (object_id);
+CREATE INDEX IF NOT EXISTS object_rows_source_idx ON catalog.object_rows (upper(source_id));
+CREATE INDEX IF NOT EXISTS object_rows_dataset_idx ON catalog.object_rows (dataset_code, object_id);
+CREATE INDEX IF NOT EXISTS objects_country_id_idx ON catalog.objects (country, object_id);
 """
 
 
