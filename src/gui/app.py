@@ -283,6 +283,16 @@ def switch_page(_dashboard, _tables, _objects, _loads):
     return str(trigger).replace("nav-", "", 1)
 
 
+def resize_map(page, current):
+    """Ask Leaflet to re-measure.
+
+    The map lives on a hidden page at startup, so it mounts with a 0×0 container
+    and renders no tiles. React-Leaflet calls ``invalidateSize`` whenever this
+    prop changes, so bumping it on a page switch fixes the blank map.
+    """
+    return int(current or 0) + 1
+
+
 def apply_page(page):
     page = page if page in dict(PAGES) else "dashboard"
     pages = tuple(f"page{' active' if name == page else ''}" for name, _ in PAGES)
@@ -601,6 +611,13 @@ def register_callbacks(app):
         Input("nav-objects", "n_clicks"),
         Input("nav-loads", "n_clicks"),
     )(switch_page)
+
+    app.callback(
+        Output("object-map", "invalidateSize"),
+        Input("page-store", "data"),
+        State("object-map", "invalidateSize"),
+        prevent_initial_call=True,
+    )(resize_map)
 
     app.callback(
         Output("page-dashboard", "className"),

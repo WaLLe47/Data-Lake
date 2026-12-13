@@ -342,6 +342,11 @@ def test_switch_page_reads_the_clicked_nav_button(monkeypatch):
     assert gui_app.switch_page(None, None, None, None) == "dashboard"
 
 
+def test_resize_map_bumps_the_counter_so_leaflet_remeasures():
+    assert gui_app.resize_map("objects", None) == 1
+    assert gui_app.resize_map("dashboard", 4) == 5
+
+
 def test_apply_page_marks_one_page_and_one_nav_item_active():
     classes = gui_app.apply_page("objects")
     assert classes[:4] == ("page", "page", "page active", "page")

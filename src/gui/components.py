@@ -356,6 +356,7 @@ def map_skeleton(height="460px"):
         center=[20.0, 0.0],
         zoom=3,
         preferCanvas=True,
+        invalidateSize=0,
         style={"height": height, "width": "100%"},
         children=[
             dl.LayersControl(children=[
