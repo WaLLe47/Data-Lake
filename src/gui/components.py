@@ -349,6 +349,8 @@ PIN_ICON = {
     "popupAnchor": [0, -38],
 }
 
+MAP_ZOOM = 15  # close enough to see the site itself on satellite imagery
+
 
 def _base_layer(title, url, attribution, checked=False):
     tile = dl.TileLayer(url=url, attribution=attribution, maxZoom=19)
@@ -377,7 +379,7 @@ def object_map(context, height="460px"):
         dl.Marker(position=[latitude, longitude], icon=PIN_ICON),
     ]
     return dl.Map(children=layers, preferCanvas=True,
-                  center=[latitude, longitude], zoom=11,
+                  center=[latitude, longitude], zoom=MAP_ZOOM,
                   style={"height": height, "width": "100%"})
 
 

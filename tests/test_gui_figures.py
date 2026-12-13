@@ -128,7 +128,7 @@ def test_object_map_shows_only_the_selected_object():
     assert markers[0].icon["iconUrl"].startswith("data:image/svg+xml")
     # centred on the object, not on the country bbox: another object moves the view
     assert list(component.center) == [51.0, 7.0]
-    assert component.zoom == 11
+    assert component.zoom == components.MAP_ZOOM
     assert getattr(component, "bounds", None) is None
 
 
