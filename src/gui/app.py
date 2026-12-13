@@ -785,9 +785,10 @@ def register_callbacks(app):
     )(reindex_objects)
 
     # Plotly measures its container when the figure is drawn. Pages other than the
-    # dashboard are hidden at that moment, so their charts would keep a zero width
-    # until the window is resized: nudge them once the page is shown. Only the page
-    # switch triggers this — resizing the geo plot on every figure update is slow.
+    # dashboard used to be hidden with display:none, so their charts kept a zero
+    # width until the window was resized. The pages now keep their layout, and this
+    # nudge covers the remaining cases (width changes after a sidebar/scrollbar
+    # shift); the window resize event also makes Leaflet re-run invalidateSize.
     app.clientside_callback(
         """
         function(page) {
@@ -795,7 +796,8 @@ def register_callbacks(app):
                 document.querySelectorAll('.js-plotly-plot').forEach(function (node) {
                     if (window.Plotly && node.data) { window.Plotly.Plots.resize(node); }
                 });
-            }, 80);
+                window.dispatchEvent(new Event('resize'));
+            }, 150);
             return page || 'resize';
         }
         """,
